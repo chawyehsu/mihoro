@@ -1,13 +1,13 @@
 use anyhow::{Result, anyhow};
-use chrono::{DateTime, Local};
 use colored::Colorize;
+use jiff::{Timestamp, tz::TimeZone};
 use std::env;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 const MIHORO_CRON_START_MARKER: &str = "# >>> mihoro auto-update >>>";
 const MIHORO_CRON_END_MARKER: &str = "# <<< mihoro auto-update <<<";
@@ -224,10 +224,12 @@ pub fn disable_auto_update(prefix: &str) -> Result<()> {
 }
 
 /// Format Unix timestamp to local datetime string.
-fn format_datetime(secs: u64) -> String {
-    let ts = UNIX_EPOCH + Duration::from_secs(secs);
-    let local: DateTime<Local> = DateTime::from(ts);
-    local.format("%Y-%m-%d %H:%M:%S").to_string()
+fn format_datetime(secs: u64) -> Result<String> {
+    let ts = Timestamp::from_second(i64::try_from(secs)?)?;
+    Ok(ts
+        .to_zoned_datetime(TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string())
 }
 
 /// Get current cron status
@@ -252,9 +254,8 @@ pub fn get_cron_status(_prefix: &str, mihomo_config_path: &str) -> Result<()> {
     if let Ok(metadata) = fs::metadata(config_path)
         && let Ok(modified) = metadata.modified()
         && let Ok(duration) = modified.duration_since(UNIX_EPOCH)
+        && let Ok(datetime) = format_datetime(duration.as_secs())
     {
-        let secs = duration.as_secs();
-        let datetime = format_datetime(secs);
         println!("{} Last updated: {}", "->".dimmed(), datetime.dimmed());
     }
 
@@ -282,7 +283,7 @@ mod tests {
 
     #[test]
     fn test_format_datetime_from_unix_secs() {
-        let formatted = format_datetime(1_700_000_000);
+        let formatted = format_datetime(1_700_000_000).unwrap();
         assert!(!formatted.is_empty());
         assert!(formatted.contains('-'));
         assert!(formatted.contains(':'));
