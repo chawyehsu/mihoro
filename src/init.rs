@@ -1,9 +1,9 @@
-use crate::config::{load_config, validate_config, write_default_if_missing, Config};
+use crate::config::{Config, load_config, validate_config, write_default_if_missing};
 use crate::mihoro::{BinaryPlan, Mihoro, StageStatus};
 
 use std::{collections::HashSet, future::Future, net::IpAddr, path::Path};
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use colored::Colorize;
 use dialoguer::Input;
 use local_ip_address::list_afinet_netifas;
@@ -237,11 +237,7 @@ fn dedup_dashboard_urls(urls: Vec<DashboardUrl>) -> Option<Vec<DashboardUrl>> {
         .filter(|entry| seen.insert(entry.url.clone()))
         .collect::<Vec<_>>();
 
-    if urls.is_empty() {
-        None
-    } else {
-        Some(urls)
-    }
+    if urls.is_empty() { None } else { Some(urls) }
 }
 
 // ---------------------------------------------------------------------------
@@ -380,11 +376,9 @@ pub async fn run(config_path: &str, client: &Client, opts: InitOptions) -> Resul
         report.record("install binary", install_status);
 
         report
-            .run(
-                "daemon service",
-                Some("writing daemon service"),
-                || async { mihoro.ensure_service().await },
-            )
+            .run("daemon service", Some("writing daemon service"), || async {
+                mihoro.ensure_service().await
+            })
             .await;
         report
             .run(
@@ -398,45 +392,45 @@ pub async fn run(config_path: &str, client: &Client, opts: InitOptions) -> Resul
     report.print();
 
     // Print dashboard URL if UI is configured
-    if config.ui.is_some() {
-        if let Some(urls) = dashboard_urls(&config) {
-            println!();
-            if urls.len() == 1 && urls[0].label == "Dashboard" {
-                println!(
-                    "  {}: {}",
-                    "Dashboard".bold(),
-                    urls[0].url.as_str().underline().cyan()
-                );
-            } else {
-                println!("  {}:", "Dashboard".bold());
-                for entry in &urls {
-                    println!(
-                        "    {}: {}",
-                        entry.label.bold(),
-                        entry.url.as_str().underline().cyan()
-                    );
-                }
-            }
-            let ui_name = config
-                .ui
-                .as_ref()
-                .map(|u| u.as_config_value())
-                .unwrap_or("ui");
+    if config.ui.is_some()
+        && let Some(urls) = dashboard_urls(&config)
+    {
+        println!();
+        if urls.len() == 1 && urls[0].label == "Dashboard" {
             println!(
-                "  Using {} - change via the {} field in {}",
-                ui_name.bold(),
-                "`ui`".bold(),
+                "  {}: {}",
+                "Dashboard".bold(),
+                urls[0].url.as_str().underline().cyan()
+            );
+        } else {
+            println!("  {}:", "Dashboard".bold());
+            for entry in &urls {
+                println!(
+                    "    {}: {}",
+                    entry.label.bold(),
+                    entry.url.as_str().underline().cyan()
+                );
+            }
+        }
+        let ui_name = config
+            .ui
+            .as_ref()
+            .map(|u| u.as_config_value())
+            .unwrap_or("ui");
+        println!(
+            "  Using {} - change via the {} field in {}",
+            ui_name.bold(),
+            "`ui`".bold(),
+            "mihoro.toml".underline()
+        );
+        if config.mihomo_config.secret.is_some() {
+            println!("  Authentication required (secret is set in mihoro.toml)");
+        } else {
+            println!(
+                "  Set {} in {} to require a password",
+                "`mihomo_config.secret`".bold(),
                 "mihoro.toml".underline()
             );
-            if config.mihomo_config.secret.is_some() {
-                println!("  Authentication required (secret is set in mihoro.toml)");
-            } else {
-                println!(
-                    "  Set {} in {} to require a password",
-                    "`mihomo_config.secret`".bold(),
-                    "mihoro.toml".underline()
-                );
-            }
         }
     }
 

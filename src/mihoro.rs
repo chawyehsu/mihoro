@@ -1,15 +1,15 @@
 use crate::cmd::{CronCommands, ProxyCommands};
-use crate::config::{apply_mihomo_override, parse_config, Config};
+use crate::config::{Config, apply_mihomo_override, parse_config};
 use crate::cron;
 use crate::proxy::{proxy_export_cmd, proxy_unset_cmd};
 use crate::resolve_mihomo_bin;
 use crate::service::{
-    render_service_definition, resolve_service_path, ServiceManager, ServiceManagerKind,
+    ServiceManager, ServiceManagerKind, render_service_definition, resolve_service_path,
 };
 use crate::ui::{install_ui, resolve_external_ui_path};
 use crate::utils::{
-    create_parent_dir, delete_file, download_file, extract_gzip, try_decode_base64_file_inplace,
-    DETAIL_PREFIX,
+    DETAIL_PREFIX, create_parent_dir, delete_file, download_file, extract_gzip,
+    try_decode_base64_file_inplace,
 };
 
 use anyhow::Error;
@@ -19,7 +19,7 @@ use std::os::unix::prelude::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use colored::Colorize;
 use local_ip_address::local_ip;
 use reqwest::Client;
@@ -261,10 +261,10 @@ impl Mihoro {
             &self.mihomo_target_config_root,
         );
 
-        if let Ok(existing) = fs::read_to_string(&self.mihomo_target_service_path) {
-            if existing == service_content {
-                return Ok(StageStatus::Skipped("service file unchanged".to_string()));
-            }
+        if let Ok(existing) = fs::read_to_string(&self.mihomo_target_service_path)
+            && existing == service_content
+        {
+            return Ok(StageStatus::Skipped("service file unchanged".to_string()));
         }
         create_parent_dir(Path::new(&self.mihomo_target_service_path))?;
         fs::write(&self.mihomo_target_service_path, &service_content)?;
@@ -691,9 +691,11 @@ mod tests {
             "/tmp/test/mihomo/config.yaml"
         );
         if std::env::consts::OS == "macos" {
-            assert!(mihoro
-                .mihomo_target_service_path
-                .ends_with("/Library/LaunchAgents/mihomo.plist"));
+            assert!(
+                mihoro
+                    .mihomo_target_service_path
+                    .ends_with("/Library/LaunchAgents/mihomo.plist")
+            );
         } else {
             assert_eq!(
                 mihoro.mihomo_target_service_path,

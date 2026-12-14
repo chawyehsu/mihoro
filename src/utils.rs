@@ -8,15 +8,15 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use base64::{prelude::BASE64_STANDARD, Engine};
+use base64::{Engine, prelude::BASE64_STANDARD};
 use colored::Colorize;
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use indicatif::{ProgressBar, ProgressStyle};
 use reqwest::Client;
 use tokio_retry::{
-    strategy::{jitter, ExponentialBackoff},
     Retry,
+    strategy::{ExponentialBackoff, jitter},
 };
 use truncatable::Truncatable;
 
@@ -345,8 +345,8 @@ mod tests {
         let output_path = dir.path().join("output.txt");
 
         // Create a simple gzip file
-        use flate2::write::GzEncoder;
         use flate2::Compression;
+        use flate2::write::GzEncoder;
         use std::io::Write;
 
         let gzip_file = fs::File::create(&gzip_path)?;

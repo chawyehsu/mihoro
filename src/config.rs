@@ -1,9 +1,9 @@
-use crate::ui::{default_ui, Ui};
+use crate::ui::{Ui, default_ui};
 use crate::utils::create_parent_dir;
 
 use std::{collections::HashMap, fs, path::Path};
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
 
@@ -444,10 +444,12 @@ user_systemd_root = "/tmp/test/systemd"
 
         let result = parse_config(config_path.to_str().unwrap());
         assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("remote_config_url"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("remote_config_url")
+        );
 
         Ok(())
     }

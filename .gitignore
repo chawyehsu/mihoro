@@ -8,3 +8,10 @@ target/
 
 # MSVC Windows builds of rustc generate these, which store debugging information
 *.pdb
+
+# build.ps1 outputs
+/out
+
+# pixi environments and build cache
+.pixi
+.kache

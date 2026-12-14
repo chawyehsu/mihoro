@@ -70,7 +70,7 @@ pub async fn check_for_update() -> Result<Option<String>> {
 
     println!("{} Checking for available updates...", prefix.cyan());
 
-    let result = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let releases = self_update::backends::github::ReleaseList::configure()
             .repo_owner("spencerwooo")
             .repo_name("mihoro")
@@ -85,7 +85,5 @@ pub async fn check_for_update() -> Result<Option<String>> {
         }
         Ok(None)
     })
-    .await?;
-
-    result
+    .await?
 }

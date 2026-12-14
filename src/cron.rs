@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local};
 use colored::Colorize;
 use std::env;
@@ -249,14 +249,13 @@ pub fn get_cron_status(_prefix: &str, mihomo_config_path: &str) -> Result<()> {
 
     // Show last updated time from mihomo config file
     let config_path = Path::new(mihomo_config_path);
-    if let Ok(metadata) = fs::metadata(config_path) {
-        if let Ok(modified) = metadata.modified() {
-            if let Ok(duration) = modified.duration_since(UNIX_EPOCH) {
-                let secs = duration.as_secs();
-                let datetime = format_datetime(secs);
-                println!("{} Last updated: {}", "->".dimmed(), datetime.dimmed());
-            }
-        }
+    if let Ok(metadata) = fs::metadata(config_path)
+        && let Ok(modified) = metadata.modified()
+        && let Ok(duration) = modified.duration_since(UNIX_EPOCH)
+    {
+        let secs = duration.as_secs();
+        let datetime = format_datetime(secs);
+        println!("{} Last updated: {}", "->".dimmed(), datetime.dimmed());
     }
 
     Ok(())

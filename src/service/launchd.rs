@@ -3,7 +3,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 
 pub fn default_plist_path(service: &str) -> Result<PathBuf> {
     let home = env::var("HOME").with_context(|| "HOME is not set")?;
@@ -49,10 +49,10 @@ pub fn build_plist(service: &str, mihomo_binary_path: &str, mihomo_config_root: 
 }
 
 fn current_uid() -> Result<String> {
-    if let Ok(uid) = env::var("UID") {
-        if !uid.is_empty() {
-            return Ok(uid);
-        }
+    if let Ok(uid) = env::var("UID")
+        && !uid.is_empty()
+    {
+        return Ok(uid);
     }
 
     let output = Command::new("id")

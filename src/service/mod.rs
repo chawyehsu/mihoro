@@ -3,7 +3,7 @@ pub mod systemd;
 
 use std::process::ExitStatus;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use shellexpand::tilde;
 
 use crate::config::Config;

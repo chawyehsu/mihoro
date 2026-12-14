@@ -3,12 +3,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
 use reqwest::Client;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tar::Archive;
-use tempfile::{tempdir_in, NamedTempFile};
+use tempfile::{NamedTempFile, tempdir_in};
 
 use crate::utils::{create_parent_dir, download_file};
 

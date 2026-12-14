@@ -1,7 +1,7 @@
 use crate::config::{Config, MihomoChannel};
-use crate::utils::{resolve_download_url, retry_strategy, DETAIL_PREFIX, MAX_RETRIES};
+use crate::utils::{DETAIL_PREFIX, MAX_RETRIES, resolve_download_url, retry_strategy};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use reqwest::Client;
 use tokio_retry::Retry;
@@ -256,18 +256,18 @@ pub async fn resolve_binary(
     prefix: &str,
 ) -> Result<ResolvedBinary> {
     // If a URL is explicitly configured, use it directly
-    if let Some(ref url) = config.remote_mihomo_binary_url {
-        if !url.is_empty() {
-            println!(
-                "{} Using configured binary URL: {}",
-                prefix.cyan(),
-                url.underline()
-            );
-            return Ok(ResolvedBinary {
-                url: url.clone(),
-                version: None,
-            });
-        }
+    if let Some(ref url) = config.remote_mihomo_binary_url
+        && !url.is_empty()
+    {
+        println!(
+            "{} Using configured binary URL: {}",
+            prefix.cyan(),
+            url.underline()
+        );
+        return Ok(ResolvedBinary {
+            url: url.clone(),
+            version: None,
+        });
     }
 
     let os = detect_os()?;
@@ -343,18 +343,18 @@ mod tests {
     fn test_build_download_url_stable() {
         let url = build_download_url("v1.19.0", "linux", "amd64", &MihomoChannel::Stable);
         assert_eq!(
-			url,
-			"https://github.com/MetaCubeX/mihomo/releases/latest/download/mihomo-linux-amd64-v1.19.0.gz"
-		);
+            url,
+            "https://github.com/MetaCubeX/mihomo/releases/latest/download/mihomo-linux-amd64-v1.19.0.gz"
+        );
     }
 
     #[test]
     fn test_build_download_url_alpha() {
         let url = build_download_url("alpha-abc123", "linux", "arm64", &MihomoChannel::Alpha);
         assert_eq!(
-			url,
-			"https://github.com/MetaCubeX/mihomo/releases/download/Prerelease-Alpha/mihomo-linux-arm64-alpha-abc123.gz"
-		);
+            url,
+            "https://github.com/MetaCubeX/mihomo/releases/download/Prerelease-Alpha/mihomo-linux-arm64-alpha-abc123.gz"
+        );
     }
 
     #[test]
@@ -366,9 +366,9 @@ mod tests {
             &MihomoChannel::Stable,
         );
         assert_eq!(
-			url,
-			"https://github.com/MetaCubeX/mihomo/releases/latest/download/mihomo-linux-amd64-compatible-v1.19.0.gz"
-		);
+            url,
+            "https://github.com/MetaCubeX/mihomo/releases/latest/download/mihomo-linux-amd64-compatible-v1.19.0.gz"
+        );
     }
 
     #[test]
