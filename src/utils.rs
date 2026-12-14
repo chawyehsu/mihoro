@@ -109,7 +109,7 @@ pub async fn download_file(
     user_agent: &str,
 ) -> Result<()> {
     let mut attempt = 0usize;
-    Retry::spawn(retry_strategy(), || {
+    Retry::start(retry_strategy(), || {
         // attempt = 0 is the initial request; retries are 1..=MAX_RETRIES.
         let retry_no = attempt;
         attempt += 1;

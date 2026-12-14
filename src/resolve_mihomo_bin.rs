@@ -31,7 +31,7 @@ pub async fn fetch_latest_version(
     };
 
     let mut attempt = 0usize;
-    Retry::spawn(retry_strategy(), || {
+    Retry::start(retry_strategy(), || {
         let retry_no = attempt;
         attempt += 1;
         async move {
