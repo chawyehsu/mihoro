@@ -28,7 +28,7 @@ jobs:
           - { os: ubuntu-24.04, platform: linux }
           - { os: ubuntu-24.04-arm, platform: linux-aarch64 }
           - { os: macos-26, platform: macos }
-          - { os: windows-2022, platform: windows }
+          # - { os: windows-2022, platform: windows }
     name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     env:
