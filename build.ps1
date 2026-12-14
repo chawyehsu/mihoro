@@ -19,8 +19,12 @@
     SDK path); the original manifest is always restored afterwards.
 
 .PARAMETER Platform
-    The build target to produce. One of: linux, linux-aarch64, macos, windows.
-    Defaults to the platform matching the current host.
+    The build target to produce. One of: linux, linux-aarch64, macos, macos-cross,
+    windows. Defaults to the platform matching the current host.
+
+    `macos` builds the macOS target natively on a macOS host (for local use);
+    `macos-cross` cross-builds it from a Linux host (used by CI, which is faster
+    than spinning up macOS runners).
 
 .PARAMETER BuildType
     The artifact type: "release" or "nightly". Nightly builds use the "ci"
@@ -33,7 +37,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('linux', 'linux-aarch64', 'macos', 'windows')]
+    [ValidateSet('linux', 'linux-aarch64', 'macos', 'macos-cross', 'windows')]
     [string] $Platform,
 
     [ValidateSet('release', 'nightly')]
@@ -145,7 +149,7 @@ function Set-MacOSSDKPath {
 function Install-NativeMacOSSDK {
     # Native builds use the SDK bundled with the host Xcode toolchain.
     if (-not $IsMacOS) {
-        throw "The 'macos' platform requires a macOS host."
+        throw "The 'macos' platform requires a macOS host; use 'macos-cross' to cross-build from Linux."
     }
 
     $sdkRoot = @(& xcrun --show-sdk-path 2>$null) | Select-Object -First 1
@@ -156,10 +160,41 @@ function Install-NativeMacOSSDK {
     Set-MacOSSDKPath -SdkRoot $sdkRoot.Trim()
 }
 
+function Install-MacOSSDK {
+    # Cross-compiling from Linux: conda-forge cannot ship the macOS SDK, so fetch
+    # it explicitly. Keep in sync with c_stdlib_version in pixi.toml.
+    $sdkVersion = '11.0'
+    $sdkDir = Join-Path $PSScriptRoot '.pixi/macos-sdk'
+    $archive = Join-Path $sdkDir "MacOSX${sdkVersion}.sdk.tar.xz"
+
+    New-Item -ItemType Directory -Path $sdkDir -Force | Out-Null
+    Invoke-Checked -Command 'curl' -Arguments @(
+        '-fsSL', '--retry', '3', '--retry-delay', '5', '-o', $archive,
+        "https://github.com/phracker/MacOSX-SDKs/releases/download/11.3/MacOSX${sdkVersion}.sdk.tar.xz"
+    )
+
+    $expected = 'd3feee3ef9c6016b526e1901013f264467bb927865a03422a9cb925991cc9783'
+    $actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLower()
+    if ($actual -ne $expected) {
+        throw "SHA256 mismatch for macOS SDK: expected $expected, got $actual"
+    }
+
+    Invoke-Checked -Command 'tar' -Arguments @('-xf', $archive, '-C', $sdkDir)
+    Remove-Item -Path $archive -Force
+
+    $sdkRoot = Join-Path $sdkDir "MacOSX${sdkVersion}.sdk"
+    Set-MacOSSDKPath -SdkRoot $sdkRoot
+}
+
 function Build-CondaPackage {
     param([Parameter(Mandatory)][string] $TargetPlatform)
 
-    Invoke-Pixi -Arguments @('run', '-e', 'build', 'package', '--target-platform', $TargetPlatform)
+    if ($Platform -eq 'macos-cross') {
+        Invoke-Pixi -Arguments @('run', '-e', 'build', 'package', '--build-platform', 'linux-64', '--target-platform', $TargetPlatform)
+    }
+    else {
+        Invoke-Pixi -Arguments @('run', '-e', 'build', 'package', '--target-platform', $TargetPlatform)
+    }
 
     $package = Get-ChildItem -Path . -Filter 'mihoro*.conda' -File | Select-Object -First 1
     if (-not $package) {
@@ -318,6 +353,12 @@ try {
         }
         'macos' {
             Install-NativeMacOSSDK
+
+            $package = Build-CondaPackage -TargetPlatform 'osx-arm64'
+            New-UnixArchive -PackageFile $package -Target 'aarch64-apple-darwin' | Out-Null
+        }
+        'macos-cross' {
+            Install-MacOSSDK
 
             $package = Build-CondaPackage -TargetPlatform 'osx-arm64'
             New-UnixArchive -PackageFile $package -Target 'aarch64-apple-darwin' | Out-Null
