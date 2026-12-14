@@ -1,65 +1,24 @@
 name: Release
 
 on:
-  workflow_dispatch:
   push:
     tags:
-      - "*"
+      - v*
+
+permissions:
+  contents: write
 
 jobs:
   build:
-    name: Build and publish release
+    name: Build
+    uses: ./.github/workflows/build.yml
+
+  release:
+    name: Create Release
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            cross: false
-            strip: true
-          - target: x86_64-unknown-linux-musl
-            cross: true
-            strip: true
-          - target: i686-unknown-linux-gnu
-            cross: true
-            strip: true
-          - target: i686-unknown-linux-musl
-            cross: true
-            strip: true
-          - target: aarch64-unknown-linux-gnu
-            cross: true
-            strip: false
-          - target: aarch64-unknown-linux-musl
-            cross: true
-            strip: false
-
+    needs: [build]
     steps:
-      - uses: actions/checkout@master
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Draft Release
+        uses: chawyehsu/actions/create-release@39efbf77de6aa263da59da5e12ee36e2c1bb174e # v1.3.0
         with:
-          target: ${{ matrix.target }}
-
-      - name: Build binaries
-        uses: ClementTsang/cargo-action@v0.0.6
-        with:
-          command: build
-          args: --release --target=${{ matrix.target }}
-          use-cross: ${{ matrix.cross }}
-
-      - name: Strip binaries
-        run: strip target/${{ matrix.target }}/release/mihoro
-        if: ${{ matrix.strip }}
-
-      - name: Package binaries
-        run: |
-          cd target/${{ matrix.target }}/release
-          tar -czvf mihoro-${{ github.ref_name }}-${{ matrix.target }}.tar.gz mihoro
-          cd -
-
-      - name: Upload binaries to release
-        uses: svenstaro/upload-release-action@v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: target/${{ matrix.target }}/release/mihoro-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
-          asset_name: mihoro-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
-          tag: ${{ github.ref }}
+          checksums: true

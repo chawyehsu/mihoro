@@ -1,14 +1,14 @@
 <div align="center">
   <div><img src="https://github.com/user-attachments/assets/b292facf-b4d0-4087-b33c-e9ffba061e73" alt="mihoro banner" width="512" /></div>
 
-  <a href="https://github.com/spencerwooo/mihoro/actions/workflows/ci.yml">
-    <img src="https://github.com/spencerwooo/mihoro/actions/workflows/ci.yml/badge.svg" alt="CI">
+  <a href="https://github.com/chawyehsu/mihoro/actions/workflows/test.yml">
+    <img src="https://github.com/chawyehsu/mihoro/actions/workflows/test.yml/badge.svg" alt="Test">
   </a>
-  <a href="https://github.com/spencerwooo/mihoro/actions/workflows/release.yml">
-    <img src="https://github.com/spencerwooo/mihoro/actions/workflows/release.yml/badge.svg" alt="Release">
+  <a href="https://github.com/chawyehsu/mihoro/actions/workflows/release.yml">
+    <img src="https://github.com/chawyehsu/mihoro/actions/workflows/release.yml/badge.svg" alt="Release">
   </a>
-  <a href="https://github.com/spencerwooo/mihoro/releases/latest">
-    <img src="https://img.shields.io/github/v/release/spencerwooo/mihoro" alt="GitHub release (latest by date)">
+  <a href="https://github.com/chawyehsu/mihoro/releases/latest">
+    <img src="https://img.shields.io/github/v/release/chawyehsu/mihoro" alt="GitHub release (latest by date)">
   </a>
 </div>
 
@@ -25,13 +25,13 @@
 ## Install
 
 ```shell
-curl -fsSL https://raw.githubusercontent.com/spencerwooo/mihoro/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/chawyehsu/mihoro/main/install.sh | sh
 ```
 
 Optionally, download over a mirror:
 
 ```shell
-curl -fsSL https://raw.githubusercontent.com/spencerwooo/mihoro/main/install.sh | sh -s -- --mirror https://gh-proxy.org
+curl -fsSL https://raw.githubusercontent.com/chawyehsu/mihoro/main/install.sh | sh -s -- --mirror https://gh-proxy.org
 ```
 
 > [!IMPORTANT]
