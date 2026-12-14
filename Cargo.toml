@@ -22,12 +22,11 @@ serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
 flate2 = "1.1"
 shellexpand = "3.1"
-openssl = { version = "0.10", features = ["vendored"] }
 serde_yaml = "0.9"
 local-ip-address = "0.6"
-reqwest = { version = "0.12", features = ["stream"] }
+reqwest = { version = "0.13", features = ["stream"] }
 futures-util = "0.3"
-indicatif = "0.17"
+indicatif = "0.18"
 tokio = { version = "1.44", features = ["full"] }
 tokio-retry = "0.3"
 truncatable = "0.1"
@@ -37,11 +36,7 @@ tempfile = "3.18"
 jiff = "1.0"
 tar = "0.4"
 dialoguer = { version = "0.11", default-features = false }
-self_update = { version = "0.42", default-features = false, features = [
-    "archive-tar",
-    "compression-flate2",
-    "rustls",
-], optional = true }
+self_update = { version = "1.4", optional = true }
 
 [profile.release]
 opt-level = 3

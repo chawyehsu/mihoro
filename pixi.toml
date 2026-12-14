@@ -85,11 +85,7 @@ license = "MIT"
 publish = true
 
 [package.build-dependencies]
-# mihoro vendors OpenSSL (openssl-sys), whose build requires a C compiler,
-# perl and make inside the pixi-build sandbox.
 kache = { workspace = true }
-make = ">=4.4,<5"
-perl = ">=5.32,<6"
 
 [package.build-dependencies."if(osx)"]
 # Provides the `codesign` command used by rattler-build when cross-compiling.

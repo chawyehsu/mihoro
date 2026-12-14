@@ -32,7 +32,7 @@ pub async fn run_upgrade(no_confirm: bool, target: Option<String>) -> Result<()>
         Ok(status) => {
             // Add newline to separate from self_update output
             println!();
-            if status.updated() {
+            if status.is_updated() {
                 println!(
                     "{} Updated to version {}",
                     prefix.green().bold(),
@@ -77,10 +77,10 @@ pub async fn check_for_update() -> Result<Option<String>> {
             .build()?
             .fetch()?;
 
-        if let Some(latest) = releases.first() {
+        if let Some(latest) = releases.latest() {
             let current = cargo_crate_version!();
-            if latest.version != current {
-                return Ok(Some(latest.version.clone()));
+            if latest.version() != current {
+                return Ok(Some(latest.version().to_string()));
             }
         }
         Ok(None)
