@@ -2,10 +2,9 @@
 name = "mihoro"
 description = "Mihomo CLI client, no more, no less."
 version = "0.14.0"
-edition = "2021"
+edition = "2024"
 readme = "README.md"
 license = "MIT"
-authors = ["spencerwooo <spencer.woo@outlook.com>"]
 homepage = "https://github.com/spencerwooo/mihoro"
 repository = "https://github.com/spencerwooo/mihoro"
 keywords = ["cli", "clash", "network", "linux", "mihomo"]

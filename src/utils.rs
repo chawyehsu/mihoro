@@ -398,7 +398,7 @@ mod tests {
     #[test]
     fn test_resolve_download_url_uses_mirror_for_github_downloads() {
         let _guard = env_lock().lock().unwrap();
-        std::env::set_var(MIHORO_GITHUB_MIRROR_ENV, "https://gh-proxy.org/");
+        unsafe { std::env::set_var(MIHORO_GITHUB_MIRROR_ENV, "https://gh-proxy.org/") };
 
         let resolved = resolve_download_url(
             "https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt",
@@ -408,13 +408,13 @@ mod tests {
             "https://gh-proxy.org/https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt"
         );
 
-        std::env::remove_var(MIHORO_GITHUB_MIRROR_ENV);
+        unsafe { std::env::remove_var(MIHORO_GITHUB_MIRROR_ENV) };
     }
 
     #[test]
     fn test_resolve_download_url_keeps_non_github_urls_and_api_urls() {
         let _guard = env_lock().lock().unwrap();
-        std::env::set_var(MIHORO_GITHUB_MIRROR_ENV, "https://gh-proxy.org");
+        unsafe { std::env::set_var(MIHORO_GITHUB_MIRROR_ENV, "https://gh-proxy.org") };
 
         assert_eq!(
             resolve_download_url("https://example.com/file.tar.gz").as_ref(),
@@ -426,6 +426,6 @@ mod tests {
             "https://api.github.com/repos/spencerwooo/mihoro/releases/latest"
         );
 
-        std::env::remove_var(MIHORO_GITHUB_MIRROR_ENV);
+        unsafe { std::env::remove_var(MIHORO_GITHUB_MIRROR_ENV) };
     }
 }
