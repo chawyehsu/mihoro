@@ -8,25 +8,22 @@ pub async fn run_upgrade(no_confirm: bool, target: Option<String>) -> Result<()>
 
     println!("{} Checking for mihoro updates...", prefix.cyan());
 
-    let result = tokio::task::spawn_blocking(move || {
-        let mut builder = self_update::backends::github::Update::configure();
-        builder
-            .repo_owner("spencerwooo")
-            .repo_name("mihoro")
-            .bin_name("mihoro")
-            .show_download_progress(true)
-            .show_output(true)
-            .no_confirm(no_confirm)
-            .current_version(cargo_crate_version!());
+    let mut builder = self_update::backends::github::Update::configure();
+    builder
+        .repo_owner("chawyehsu")
+        .repo_name("mihoro")
+        .bin_name("mihoro")
+        .show_download_progress(true)
+        .show_output(true)
+        .no_confirm(no_confirm)
+        .current_version(cargo_crate_version!());
 
-        // Override target if provided
-        if let Some(target) = target {
-            builder.target(&target);
-        }
+    // Override target if provided
+    if let Some(target) = target {
+        builder.target(&target);
+    }
 
-        builder.build()?.update()
-    })
-    .await?;
+    let result = builder.build_async()?.update_async().await;
 
     match result {
         Ok(status) => {
@@ -70,20 +67,18 @@ pub async fn check_for_update() -> Result<Option<String>> {
 
     println!("{} Checking for available updates...", prefix.cyan());
 
-    tokio::task::spawn_blocking(move || {
-        let releases = self_update::backends::github::ReleaseList::configure()
-            .repo_owner("spencerwooo")
-            .repo_name("mihoro")
-            .build()?
-            .fetch()?;
+    let releases = self_update::backends::github::ReleaseList::configure()
+        .repo_owner("chawyehsu")
+        .repo_name("mihoro")
+        .build()?
+        .fetch_async()
+        .await?;
 
-        if let Some(latest) = releases.latest() {
-            let current = cargo_crate_version!();
-            if latest.version() != current {
-                return Ok(Some(latest.version().to_string()));
-            }
+    if let Some(latest) = releases.latest() {
+        let current = cargo_crate_version!();
+        if latest.version() != current {
+            return Ok(Some(latest.version().to_string()));
         }
-        Ok(None)
-    })
-    .await?
+    }
+    Ok(None)
 }

@@ -1963,7 +1963,9 @@ version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc2509d486aa1778ba9c8c17bd6b15255e86900b621b651772813d03df8df691"
 dependencies = [
+ "bytes",
  "flate2",
+ "futures-util",
  "http",
  "indicatif",
  "log",
@@ -1975,6 +1977,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
+ "tokio",
  "ureq",
  "urlencoding",
  "zipsign-api",
