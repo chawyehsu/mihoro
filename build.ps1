@@ -146,6 +146,20 @@ function Set-MacOSSDKPath {
     Update-PixiManifest { param($content) $content.Replace('__MACOS_SDK_ROOT__', $SdkRoot) }
 }
 
+function Set-WindowsDaemonBin {
+    # The mihorod daemon binary is only meaningful on Windows: enable the
+    # `daemon_bin` cargo feature for Windows package builds. Mutates pixi.toml
+    # the same way Set-CargoProfile does; the manifest is restored by the caller.
+    if ($Platform -ne 'windows') {
+        return
+    }
+
+    Update-PixiManifest {
+        param($content)
+        $content -replace '"--profile", "release"', '"--profile", "release", "--features", "daemon_bin"'
+    }
+}
+
 function Install-NativeMacOSSDK {
     # Native builds use the SDK bundled with the host Xcode toolchain.
     if (-not $IsMacOS) {
@@ -285,12 +299,17 @@ function New-WindowsArchive {
     Expand-CondaPackage -PackageFile $PackageFile -Destination $staging
 
     $binDir = Join-Path $staging 'bin'
-    $archive = Join-Path $OutputDir $artifactName
-    Compress-Archive -Force -DestinationPath $archive -Path @(
+    $mihorodBin = Join-Path $binDir 'mihorod.exe'
+    $archivePaths = @(
         (Join-Path $binDir 'mihoro.exe'),
         (Join-Path $PSScriptRoot 'LICENSE'),
         (Join-Path $PSScriptRoot 'README.md')
     )
+    if (Test-Path -LiteralPath $mihorodBin) {
+        $archivePaths += $mihorodBin
+    }
+    $archive = Join-Path $OutputDir $artifactName
+    Compress-Archive -Force -DestinationPath $archive -Path $archivePaths
 
     Remove-Item -Path $staging -Recurse -Force
     return $artifactName
@@ -341,6 +360,7 @@ New-Item -ItemType Directory -Path $PackageDir -Force | Out-Null
 $manifest = Get-Content -Path 'pixi.toml' -Raw
 try {
     Set-CargoProfile
+    Set-WindowsDaemonBin
 
     switch ($Platform) {
         'linux' {
