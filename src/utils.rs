@@ -302,6 +302,45 @@ pub fn extract_binary(
     }
 }
 
+/// Extract a named file from a zip archive to `to_path`.
+///
+/// Used by the self-updater to pull `mihorod.exe` out of the Windows release
+/// asset (which also contains `mihoro.exe`).
+pub fn extract_zip_entry(
+    from_path: &Path,
+    entry_name: &str,
+    to_path: &Path,
+    prefix: impl std::fmt::Display,
+) -> Result<()> {
+    create_parent_dir(to_path)?;
+
+    let file = File::open(from_path)
+        .with_context(|| format!("failed to open zip archive '{}'", from_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)?;
+
+    let index = (0..archive.len())
+        .find(|&i| {
+            archive
+                .by_index(i)
+                .ok()
+                .and_then(|entry| entry.name().ok().map(|name| name.as_ref() == entry_name))
+                .unwrap_or(false)
+        })
+        .ok_or_else(|| anyhow::anyhow!("`{entry_name}` not found in the zip archive"))?;
+
+    let mut entry = archive.by_index(index)?;
+    let mut file = File::create(to_path)?;
+    io::copy(&mut entry, &mut file)?;
+
+    println!(
+        "{} Extracted {} to {}",
+        prefix,
+        entry_name,
+        to_path.display().to_string().underline().yellow()
+    );
+    Ok(())
+}
+
 /// Try and decode a base64 encoded file in place.
 ///
 /// Decodes the base64 encoded content of a file in place and writes the decoded content back to the
