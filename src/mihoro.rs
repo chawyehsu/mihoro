@@ -8,7 +8,7 @@ use crate::service::{
 };
 use crate::ui::{install_ui, resolve_external_ui_path};
 use crate::utils::{
-    DETAIL_PREFIX, create_parent_dir, delete_file, download_file, extract_gzip,
+    DETAIL_PREFIX, create_parent_dir, delete_file, download_file, extract_binary,
     try_decode_base64_file_inplace,
 };
 
@@ -140,7 +140,7 @@ impl Mihoro {
             self.service_manager()?.stop(&self.mihomo_service_name)?;
         }
 
-        extract_gzip(
+        extract_binary(
             temp_file.path(),
             &self.mihomo_target_binary_path,
             DETAIL_PREFIX.cyan(),
@@ -384,7 +384,7 @@ impl Mihoro {
         self.service_manager()?.stop(&self.mihomo_service_name)?;
 
         // Extract and overwrite the binary
-        extract_gzip(
+        extract_binary(
             temp_path,
             &self.mihomo_target_binary_path,
             DETAIL_PREFIX.cyan(),
