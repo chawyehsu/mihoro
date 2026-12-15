@@ -13,6 +13,13 @@ categories = ["command-line-utilities"]
 [features]
 default = ["self_update"]
 self_update = ["dep:self_update"]
+# Gates the `mihorod` daemon binary; enabled by the Windows packaging pipeline.
+daemon_bin = []
+
+[[bin]]
+name = "mihorod"
+path = "src/bin/mihorod.rs"
+required-features = ["daemon_bin"]
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
@@ -37,6 +44,18 @@ jiff = "1.0"
 tar = "0.4"
 dialoguer = { version = "0.12", default-features = false }
 self_update = { version = "1.4", features = ["async"], optional = true }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+self-replace = "1.5.1"
+semver = "1.0.28"
+
+[target."cfg(windows)".dependencies]
+windows-registry = "0.101.0"
+windows-sys = { version = "0.101.0", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
 
 [profile.release]
 opt-level = 3

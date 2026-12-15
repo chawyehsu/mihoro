@@ -1,26 +1,31 @@
 use crate::cmd::{CronCommands, ProxyCommands};
 use crate::config::{Config, apply_mihomo_override, parse_config};
+#[cfg(unix)]
 use crate::cron;
+#[cfg(unix)]
 use crate::proxy::{proxy_export_cmd, proxy_unset_cmd};
 use crate::resolve_mihomo_bin;
-use crate::service::{
-    ServiceManager, ServiceManagerKind, render_service_definition, resolve_service_path,
-};
+#[cfg(unix)]
+use crate::service::render_service_definition;
+use crate::service::{ServiceManager, ServiceManagerKind, resolve_service_path};
 use crate::ui::{install_ui, resolve_external_ui_path};
+#[cfg(unix)]
+use crate::utils::create_parent_dir;
 use crate::utils::{
-    DETAIL_PREFIX, create_parent_dir, delete_file, download_file, extract_gzip,
-    try_decode_base64_file_inplace,
+    DETAIL_PREFIX, delete_file, download_file, extract_binary, try_decode_base64_file_inplace,
 };
 
 use anyhow::Error;
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::prelude::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use colored::Colorize;
+#[cfg(unix)]
 use local_ip_address::local_ip;
 use reqwest::Client;
 use shellexpand::tilde;
@@ -31,6 +36,9 @@ pub struct Mihoro {
     // global mihoro config
     pub prefix: String,
     pub config: Config,
+    /// Resolved path of the mihoro config file itself. On Windows this is
+    /// passed to the daemon so it reads the same config as the CLI.
+    pub config_path: String,
 
     // mihomo global variables derived from mihoro config
     pub mihomo_target_binary_path: String,
@@ -63,14 +71,15 @@ pub enum BinaryPlan {
 impl Mihoro {
     pub fn new(config_path: &str) -> Result<Mihoro> {
         let config = parse_config(tilde(config_path).as_ref())?;
-        Ok(Self::from_config(config))
+        Ok(Self::from_config(config, &tilde(config_path)))
     }
 
     /// Build a `Mihoro` from an already-validated `Config`.
-    pub fn from_config(config: Config) -> Mihoro {
+    pub fn from_config(config: Config, config_path: &str) -> Mihoro {
         let service_name = normalize_service_name(&config.service_name);
         Mihoro {
             prefix: String::from("mihoro:"),
+            config_path: config_path.to_string(),
             mihomo_target_binary_path: tilde(&config.mihomo_binary_path).to_string(),
             mihomo_target_config_root: tilde(&config.mihomo_config_root).to_string(),
             mihomo_target_config_path: tilde(&format!("{}/config.yaml", config.mihomo_config_root))
@@ -84,7 +93,7 @@ impl Mihoro {
     pub fn service_manager(&self) -> Result<ServiceManager> {
         let kind_str = self.config.service_manager.as_deref().unwrap_or("auto");
         let kind = ServiceManagerKind::from_str(kind_str)?;
-        ServiceManager::new(kind)
+        ServiceManager::new_with_config(kind, Some(self.config_path.clone()))
     }
 
     /// Stage 1 of the binary install: resolve the URL and download to a temp file.
@@ -140,13 +149,16 @@ impl Mihoro {
             self.service_manager()?.stop(&self.mihomo_service_name)?;
         }
 
-        extract_gzip(
+        extract_binary(
             temp_file.path(),
             &self.mihomo_target_binary_path,
             DETAIL_PREFIX.cyan(),
         )?;
-        let executable = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(&self.mihomo_target_binary_path, executable)?;
+        #[cfg(unix)]
+        {
+            let executable = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(&self.mihomo_target_binary_path, executable)?;
+        }
         Ok(StageStatus::Installed)
     }
 
@@ -254,27 +266,59 @@ impl Mihoro {
     }
 
     /// Write the systemd unit file.  Skips if the file already exists with identical content.
+    ///
+    /// On Windows the "service definition" is the HKCU Run key autostart entry
+    /// pointing at `mihorod serve` (see the daemon module docs).
     pub async fn ensure_service(&self) -> Result<StageStatus> {
-        let service_content = render_service_definition(
-            &self.mihomo_service_name,
-            &self.mihomo_target_binary_path,
-            &self.mihomo_target_config_root,
-        );
-
-        if let Ok(existing) = fs::read_to_string(&self.mihomo_target_service_path)
-            && existing == service_content
+        #[cfg(windows)]
         {
-            return Ok(StageStatus::Skipped("service file unchanged".to_string()));
+            let mihorod = crate::daemon::mihorod_path()?;
+            if !mihorod.exists() {
+                bail!(
+                    "mihorod daemon not found at {} - reinstall mihoro so `mihorod.exe` sits next to `mihoro.exe`",
+                    mihorod.display()
+                );
+            }
+            let command = crate::daemon::autostart_command(&mihorod, &self.config_path);
+            if crate::daemon::autostart_value(&self.mihomo_service_name).as_deref()
+                == Some(&command)
+            {
+                return Ok(StageStatus::Skipped(
+                    "autostart entry unchanged".to_string(),
+                ));
+            }
+            crate::daemon::enable_autostart(&self.mihomo_service_name, &command)?;
+            println!(
+                "{} Registered autostart entry for {}",
+                DETAIL_PREFIX.cyan(),
+                mihorod.display().to_string().underline().yellow()
+            );
+            return Ok(StageStatus::Installed);
         }
-        create_parent_dir(Path::new(&self.mihomo_target_service_path))?;
-        fs::write(&self.mihomo_target_service_path, &service_content)?;
-        self.service_manager()?.daemon_reload()?;
-        println!(
-            "{} Created service at {}",
-            DETAIL_PREFIX.cyan(),
-            self.mihomo_target_service_path.underline().yellow()
-        );
-        Ok(StageStatus::Installed)
+
+        #[cfg(unix)]
+        {
+            let service_content = render_service_definition(
+                &self.mihomo_service_name,
+                &self.mihomo_target_binary_path,
+                &self.mihomo_target_config_root,
+            );
+
+            if let Ok(existing) = fs::read_to_string(&self.mihomo_target_service_path)
+                && existing == service_content
+            {
+                return Ok(StageStatus::Skipped("service file unchanged".to_string()));
+            }
+            create_parent_dir(Path::new(&self.mihomo_target_service_path))?;
+            fs::write(&self.mihomo_target_service_path, &service_content)?;
+            self.service_manager()?.daemon_reload()?;
+            println!(
+                "{} Created service at {}",
+                DETAIL_PREFIX.cyan(),
+                self.mihomo_target_service_path.underline().yellow()
+            );
+            Ok(StageStatus::Installed)
+        }
     }
 
     /// Enable and start mihomo.service, ensuring both autostart and current-session state.
@@ -384,15 +428,18 @@ impl Mihoro {
         self.service_manager()?.stop(&self.mihomo_service_name)?;
 
         // Extract and overwrite the binary
-        extract_gzip(
+        extract_binary(
             temp_path,
             &self.mihomo_target_binary_path,
             DETAIL_PREFIX.cyan(),
         )?;
 
         // Set executable permission
-        let executable = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(&self.mihomo_target_binary_path, executable)?;
+        #[cfg(unix)]
+        {
+            let executable = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(&self.mihomo_target_binary_path, executable)?;
+        }
 
         Ok(StageStatus::Installed)
     }
@@ -513,6 +560,9 @@ impl Mihoro {
         service_manager.stop(&self.mihomo_service_name)?;
         service_manager.disable(&self.mihomo_service_name)?;
 
+        // There is no service definition file on Windows; the autostart entry
+        // was removed by `disable` above.
+        #[cfg(unix)]
         delete_file(&self.mihomo_target_service_path, self.prefix.cyan())?;
         delete_file(&self.mihomo_target_config_path, self.prefix.cyan())?;
 
@@ -524,6 +574,7 @@ impl Mihoro {
         );
 
         // Disable and remove cron job
+        #[cfg(unix)]
         cron::disable_auto_update(&self.prefix)?;
 
         println!(
@@ -531,56 +582,81 @@ impl Mihoro {
             self.prefix.yellow()
         );
 
-        let remove_cmd = format!(
-            "rm -R {} {}",
-            self.mihomo_target_binary_path, self.mihomo_target_config_root
-        );
+        let remove_cmd = if cfg!(windows) {
+            format!(
+                "Remove-Item -Recurse {} {}",
+                self.mihomo_target_binary_path, self.mihomo_target_config_root
+            )
+        } else {
+            format!(
+                "rm -R {} {}",
+                self.mihomo_target_binary_path, self.mihomo_target_config_root
+            )
+        };
         println!("{} `{}`", "->".dimmed(), remove_cmd.underline().bold());
         Ok(())
     }
 
     pub fn proxy_commands(&self, proxy: &Option<ProxyCommands>) -> Result<()> {
-        // `mixed_port` takes precedence over `port` and `socks_port` for proxy export
-        let port = self
-            .config
-            .mihomo_config
-            .mixed_port
-            .as_ref()
-            .unwrap_or(&self.config.mihomo_config.port);
-        let socks_port = self
-            .config
-            .mihomo_config
-            .mixed_port
-            .as_ref()
-            .unwrap_or(&self.config.mihomo_config.socks_port);
+        // Proxy env export is a Unix-only helper for POSIX shells; the Windows
+        // analog (system proxy settings) is designed separately.
+        #[cfg(windows)]
+        {
+            let _ = proxy;
+            bail!("`proxy` commands are not supported on Windows yet");
+        }
+        #[cfg(unix)]
+        {
+            // `mixed_port` takes precedence over `port` and `socks_port` for proxy export
+            let port = self
+                .config
+                .mihomo_config
+                .mixed_port
+                .as_ref()
+                .unwrap_or(&self.config.mihomo_config.port);
+            let socks_port = self
+                .config
+                .mihomo_config
+                .mixed_port
+                .as_ref()
+                .unwrap_or(&self.config.mihomo_config.socks_port);
 
-        match proxy {
-            Some(ProxyCommands::Export) => {
-                println!("{}", proxy_export_cmd("127.0.0.1", port, socks_port))
-            }
-            Some(ProxyCommands::ExportLan) => {
-                if !self.config.mihomo_config.allow_lan.unwrap_or(false) {
+            match proxy {
+                Some(ProxyCommands::Export) => {
+                    println!("{}", proxy_export_cmd("127.0.0.1", port, socks_port))
+                }
+                Some(ProxyCommands::ExportLan) => {
+                    if !self.config.mihomo_config.allow_lan.unwrap_or(false) {
+                        println!(
+                            "{} `{}` is false, proxy is not available for LAN",
+                            "warning:".yellow(),
+                            "allow_lan".bold()
+                        );
+                    }
+
                     println!(
-                        "{} `{}` is false, proxy is not available for LAN",
-                        "warning:".yellow(),
-                        "allow_lan".bold()
+                        "{}",
+                        proxy_export_cmd(&local_ip()?.to_string(), port, socks_port)
                     );
                 }
-
-                println!(
-                    "{}",
-                    proxy_export_cmd(&local_ip()?.to_string(), port, socks_port)
-                );
+                Some(ProxyCommands::Unset) => {
+                    println!("{}", proxy_unset_cmd())
+                }
+                _ => (),
             }
-            Some(ProxyCommands::Unset) => {
-                println!("{}", proxy_unset_cmd())
-            }
-            _ => (),
+            Ok(())
         }
-        Ok(())
     }
 
     pub fn cron_commands(&self, command: &Option<CronCommands>) -> Result<()> {
+        // Auto-update via cron is Unix-only; the Windows analog (Task Scheduler)
+        // is designed separately.
+        #[cfg(windows)]
+        {
+            let _ = command;
+            bail!("cron auto-update is not supported on Windows yet");
+        }
+        #[cfg(unix)]
         match command {
             Some(CronCommands::Enable) => {
                 cron::enable_auto_update(self.config.auto_update_interval, &self.prefix)
@@ -652,7 +728,13 @@ fn normalize_mihomo_version_token(token: &str) -> Option<String> {
 }
 
 fn normalize_service_name(service_name: &str) -> String {
-    if service_name.ends_with(".service") {
+    // Windows daemon registrations (Run key value names) carry no suffix.
+    if cfg!(windows) {
+        service_name
+            .strip_suffix(".service")
+            .unwrap_or(service_name)
+            .to_string()
+    } else if service_name.ends_with(".service") {
         service_name.to_string()
     } else {
         format!("{service_name}.service")
@@ -697,18 +779,27 @@ mod tests {
                     .ends_with("/Library/LaunchAgents/mihomo.plist")
             );
         } else {
-            assert_eq!(
-                mihoro.mihomo_target_service_path,
+            // On Windows there is no service definition file.
+            let expected_service_path = if cfg!(windows) {
+                ""
+            } else {
                 "/tmp/test/systemd/mihomo.service"
-            );
+            };
+            assert_eq!(mihoro.mihomo_target_service_path, expected_service_path);
         }
-        assert_eq!(mihoro.mihomo_service_name, "mihomo.service");
+        let expected_service_name = if cfg!(windows) {
+            "mihomo"
+        } else {
+            "mihomo.service"
+        };
+        assert_eq!(mihoro.mihomo_service_name, expected_service_name);
 
         Ok(())
     }
 
     /// Test that proxy_commands uses mixed_port when set
     #[test]
+    #[cfg(unix)]
     fn test_proxy_commands_uses_mixed_port_when_set() -> Result<()> {
         let dir = tempdir()?;
         let config_path = dir.path().join("test.toml");
@@ -737,6 +828,7 @@ mod tests {
 
     /// Test that proxy_commands falls back to port/socks_port when mixed_port is None
     #[test]
+    #[cfg(unix)]
     fn test_proxy_commands_fallback_to_port_when_mixed_port_none() -> Result<()> {
         let dir = tempdir()?;
         let config_path = dir.path().join("test.toml");
@@ -827,7 +919,7 @@ mod tests {
         "#;
         fs::write(
             &config_path,
-            toml_content.replace("{}", dir.path().to_str().unwrap()),
+            toml_content.replace("{}", &dir.path().to_string_lossy().replace('\\', "/")),
         )?;
 
         // Write initial mihomo config
@@ -874,7 +966,7 @@ mod tests {
         "#;
         fs::write(
             &config_path,
-            toml_content.replace("{}", dir.path().to_str().unwrap()),
+            toml_content.replace("{}", &dir.path().to_string_lossy().replace('\\', "/")),
         )?;
 
         let yaml_content = r#"
@@ -924,6 +1016,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn test_create_mihomo_launchd_service_contract() -> Result<()> {
         let mihomo_binary_path = "/tmp/test/mihomo";
         let mihomo_config_root = "/tmp/test/mihomo-config";
@@ -946,7 +1039,12 @@ mod tests {
 
     #[test]
     fn test_normalize_service_name() {
-        assert_eq!(normalize_service_name("mihomo"), "mihomo.service");
-        assert_eq!(normalize_service_name("mihomo.service"), "mihomo.service");
+        let expected = if cfg!(windows) {
+            "mihomo"
+        } else {
+            "mihomo.service"
+        };
+        assert_eq!(normalize_service_name("mihomo"), expected);
+        assert_eq!(normalize_service_name("mihomo.service"), expected);
     }
 }

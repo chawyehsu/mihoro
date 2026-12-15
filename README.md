@@ -37,6 +37,8 @@ curl -fsSL https://raw.githubusercontent.com/chawyehsu/mihoro/main/install.sh | 
 > [!IMPORTANT]
 > `mihoro` is installed to `~/.local/bin` by default. Ensure this is on your `$PATH`.
 
+On Windows, download the `mihoro-<triple>.zip` release archive manually and extract `mihoro.exe` and `mihorod.exe` into a directory on your `$PATH` (for example `~/.local/bin`).
+
 ## Initialize
 
 `mihoro`, like `mihomo`, is a config-based CLI client.
@@ -63,7 +65,7 @@ You can also proxy GitHub-hosted runtime downloads by setting `MIHORO_GITHUB_MIR
 MIHORO_GITHUB_MIRROR=https://gh-proxy.org mihoro init
 ```
 
-Note that this only applies to GitHub-hosted resource downloads and does not affect `mihoro upgrade` yet.
+Note that this applies to GitHub-hosted resource downloads (including the asset download in `mihoro upgrade`); GitHub API requests such as the version listing always go to `api.github.com` directly.
 
 The generated config uses sensible defaults, including `metacubexd` as the managed dashboard:
 
@@ -100,6 +102,9 @@ geoip = "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoi
 geosite = "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
 mmdb = "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
 ```
+
+> [!NOTE]
+> On Windows, the default `mihomo_binary_path` is `~/.local/bin/mihomo.exe` (the `.exe` extension is required). All other paths keep the same `~/...` defaults and resolve under your home directory.
 
 By default, `ui = "metacubexd"` enables dashboard management, so `mihoro init` also downloads the web UI assets and serves them from the configured `external_controller`. When the controller binds all interfaces, `mihoro init` prints localhost plus detected non-loopback machine IPs such as LAN or Tailscale/ZeroTier addresses.
 
@@ -244,6 +249,24 @@ Options:
   -h, --help                           Print help
   -V, --version                        Print version
 ```
+
+## Windows support
+
+On Windows, mihoro works entirely in user space: no elevated privileges, no Windows services, and no console-window flash at logon.
+
+Instead of registering an OS service (as systemd and launchd do on Unix), mihoro runs its own background daemon, `mihorod`:
+
+- `mihoro init` registers an autostart entry (an HKCU `Run` key value) that launches `mihorod` at logon.
+- `mihorod` supervises the `mihomo` child process: it captures mihomo's logs into rotating files under `~/.local/state/mihoro/logs/`, restarts mihomo with exponential backoff if it crashes, and keeps both processes in a Job Object so stopping the daemon always stops mihomo.
+- The usual verbs work unchanged: `mihoro start|stop|restart|status|log`. `mihoro log` tails the daemon log file.
+
+Accepted limitations of the user-space design (by design, see [ADR-0001](docs/adr/0001-daemon-not-scm-service-on-windows.md)):
+
+- the daemon starts at logon only (never at boot);
+- if `mihorod` itself dies, nothing restarts it until the next logon;
+- `mihoro upgrade` temporarily stops and restarts the daemon to replace `mihorod.exe` - only after all downloads have finished, so a proxied connection keeps working throughout;
+- simultaneous logon sessions share mihomo's ports - only the first daemon wins;
+- cron-based auto-update (`mihoro cron`) and proxy export commands (`mihoro proxy`) are not yet supported on Windows.
 
 ## Dashboard
 

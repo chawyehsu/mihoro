@@ -138,6 +138,7 @@ fn detect_os() -> Result<String> {
     match std::env::consts::OS {
         "linux" => Ok("linux".to_string()),
         "macos" => Ok("darwin".to_string()),
+        "windows" => Ok("windows".to_string()),
         os => bail!("unsupported operating system for mihomo binary auto-resolution: {os}"),
     }
 }
@@ -198,6 +199,43 @@ const SUPPORTED_DARWIN_ARCHS: &[&str] = &[
     "arm64-go124",
 ];
 
+/// List of supported architectures on Windows.
+///
+/// Mirrors the mihomo release asset naming: `mihomo-windows-<arch>-<version>.zip`.
+const SUPPORTED_WINDOWS_ARCHS: &[&str] = &[
+    "386",
+    "386-go120",
+    "386-go121",
+    "386-go122",
+    "386-go123",
+    "386-go124",
+    "386-go125",
+    "amd64",
+    "amd64-compatible",
+    "amd64-v1",
+    "amd64-v1-go120",
+    "amd64-v1-go121",
+    "amd64-v1-go122",
+    "amd64-v1-go123",
+    "amd64-v1-go124",
+    "amd64-v1-go125",
+    "amd64-v2",
+    "amd64-v2-go120",
+    "amd64-v2-go121",
+    "amd64-v2-go122",
+    "amd64-v2-go123",
+    "amd64-v2-go124",
+    "amd64-v2-go125",
+    "amd64-v3",
+    "amd64-v3-go120",
+    "amd64-v3-go121",
+    "amd64-v3-go122",
+    "amd64-v3-go123",
+    "amd64-v3-go124",
+    "amd64-v3-go125",
+    "arm64",
+];
+
 /// Validates that the architecture is supported by Mihomo.
 ///
 /// Returns the architecture if valid, or an error with suggestions if invalid.
@@ -205,6 +243,7 @@ pub fn validate_arch(arch: &str, os: &str) -> Result<String> {
     let supported_archs: &[&str] = match os {
         "linux" => SUPPORTED_LINUX_ARCHS,
         "darwin" => SUPPORTED_DARWIN_ARCHS,
+        "windows" => SUPPORTED_WINDOWS_ARCHS,
         _ => bail!("unsupported operating system: {os}"),
     };
 
@@ -235,6 +274,9 @@ pub fn validate_arch(arch: &str, os: &str) -> Result<String> {
 }
 
 /// Constructs the download URL for a specific Mihomo version and architecture.
+///
+/// mihomo ships Unix targets as a gzip of the raw binary and Windows targets as
+/// a zip archive of the executable.
 pub fn build_download_url(version: &str, os: &str, arch: &str, channel: &MihomoChannel) -> String {
     let base = match channel {
         MihomoChannel::Stable => "https://github.com/MetaCubeX/mihomo/releases/latest/download",
@@ -242,7 +284,8 @@ pub fn build_download_url(version: &str, os: &str, arch: &str, channel: &MihomoC
             "https://github.com/MetaCubeX/mihomo/releases/download/Prerelease-Alpha"
         }
     };
-    format!("{}/mihomo-{}-{}-{}.gz", base, os, arch, version)
+    let extension = if os == "windows" { "zip" } else { "gz" };
+    format!("{base}/mihomo-{os}-{arch}-{version}.{extension}")
 }
 
 /// Resolves the Mihomo binary download URL.
@@ -333,10 +376,21 @@ mod tests {
         let arch = result.unwrap();
         if std::env::consts::OS == "macos" {
             assert!(SUPPORTED_DARWIN_ARCHS.contains(&arch.as_str()));
+        } else if std::env::consts::OS == "windows" {
+            assert!(SUPPORTED_WINDOWS_ARCHS.contains(&arch.as_str()));
         } else {
             // Updated to include amd64-compatible as the new default for x86_64
             assert!(SUPPORTED_LINUX_ARCHS.contains(&arch.as_str()));
         }
+    }
+
+    #[test]
+    fn test_build_download_url_windows_uses_zip() {
+        let url = build_download_url("v1.19.0", "windows", "amd64", &MihomoChannel::Stable);
+        assert_eq!(
+            url,
+            "https://github.com/MetaCubeX/mihomo/releases/latest/download/mihomo-windows-amd64-v1.19.0.zip"
+        );
     }
 
     #[test]
