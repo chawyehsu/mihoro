@@ -2,6 +2,8 @@ pub mod cmd;
 pub mod config;
 #[cfg(unix)]
 pub mod cron;
+#[cfg(windows)]
+pub mod daemon;
 pub mod init;
 pub mod mihoro;
 #[cfg(unix)]
