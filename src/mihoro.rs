@@ -5,13 +5,14 @@ use crate::cron;
 #[cfg(unix)]
 use crate::proxy::{proxy_export_cmd, proxy_unset_cmd};
 use crate::resolve_mihomo_bin;
-use crate::service::{
-    ServiceManager, ServiceManagerKind, render_service_definition, resolve_service_path,
-};
+#[cfg(unix)]
+use crate::service::render_service_definition;
+use crate::service::{ServiceManager, ServiceManagerKind, resolve_service_path};
 use crate::ui::{install_ui, resolve_external_ui_path};
+#[cfg(unix)]
+use crate::utils::create_parent_dir;
 use crate::utils::{
-    DETAIL_PREFIX, create_parent_dir, delete_file, download_file, extract_binary,
-    try_decode_base64_file_inplace,
+    DETAIL_PREFIX, delete_file, download_file, extract_binary, try_decode_base64_file_inplace,
 };
 
 use anyhow::Error;
@@ -35,6 +36,9 @@ pub struct Mihoro {
     // global mihoro config
     pub prefix: String,
     pub config: Config,
+    /// Resolved path of the mihoro config file itself. On Windows this is
+    /// passed to the daemon so it reads the same config as the CLI.
+    pub config_path: String,
 
     // mihomo global variables derived from mihoro config
     pub mihomo_target_binary_path: String,
@@ -67,14 +71,15 @@ pub enum BinaryPlan {
 impl Mihoro {
     pub fn new(config_path: &str) -> Result<Mihoro> {
         let config = parse_config(tilde(config_path).as_ref())?;
-        Ok(Self::from_config(config))
+        Ok(Self::from_config(config, &tilde(config_path)))
     }
 
     /// Build a `Mihoro` from an already-validated `Config`.
-    pub fn from_config(config: Config) -> Mihoro {
+    pub fn from_config(config: Config, config_path: &str) -> Mihoro {
         let service_name = normalize_service_name(&config.service_name);
         Mihoro {
             prefix: String::from("mihoro:"),
+            config_path: config_path.to_string(),
             mihomo_target_binary_path: tilde(&config.mihomo_binary_path).to_string(),
             mihomo_target_config_root: tilde(&config.mihomo_config_root).to_string(),
             mihomo_target_config_path: tilde(&format!("{}/config.yaml", config.mihomo_config_root))
@@ -88,7 +93,7 @@ impl Mihoro {
     pub fn service_manager(&self) -> Result<ServiceManager> {
         let kind_str = self.config.service_manager.as_deref().unwrap_or("auto");
         let kind = ServiceManagerKind::from_str(kind_str)?;
-        ServiceManager::new(kind)
+        ServiceManager::new_with_config(kind, Some(self.config_path.clone()))
     }
 
     /// Stage 1 of the binary install: resolve the URL and download to a temp file.
@@ -261,27 +266,59 @@ impl Mihoro {
     }
 
     /// Write the systemd unit file.  Skips if the file already exists with identical content.
+    ///
+    /// On Windows the "service definition" is the HKCU Run key autostart entry
+    /// pointing at `mihorod serve` (see the daemon module docs).
     pub async fn ensure_service(&self) -> Result<StageStatus> {
-        let service_content = render_service_definition(
-            &self.mihomo_service_name,
-            &self.mihomo_target_binary_path,
-            &self.mihomo_target_config_root,
-        );
-
-        if let Ok(existing) = fs::read_to_string(&self.mihomo_target_service_path)
-            && existing == service_content
+        #[cfg(windows)]
         {
-            return Ok(StageStatus::Skipped("service file unchanged".to_string()));
+            let mihorod = crate::daemon::mihorod_path()?;
+            if !mihorod.exists() {
+                bail!(
+                    "mihorod daemon not found at {} - reinstall mihoro so `mihorod.exe` sits next to `mihoro.exe`",
+                    mihorod.display()
+                );
+            }
+            let command = crate::daemon::autostart_command(&mihorod, &self.config_path);
+            if crate::daemon::autostart_value(&self.mihomo_service_name).as_deref()
+                == Some(&command)
+            {
+                return Ok(StageStatus::Skipped(
+                    "autostart entry unchanged".to_string(),
+                ));
+            }
+            crate::daemon::enable_autostart(&self.mihomo_service_name, &command)?;
+            println!(
+                "{} Registered autostart entry for {}",
+                DETAIL_PREFIX.cyan(),
+                mihorod.display().to_string().underline().yellow()
+            );
+            return Ok(StageStatus::Installed);
         }
-        create_parent_dir(Path::new(&self.mihomo_target_service_path))?;
-        fs::write(&self.mihomo_target_service_path, &service_content)?;
-        self.service_manager()?.daemon_reload()?;
-        println!(
-            "{} Created service at {}",
-            DETAIL_PREFIX.cyan(),
-            self.mihomo_target_service_path.underline().yellow()
-        );
-        Ok(StageStatus::Installed)
+
+        #[cfg(unix)]
+        {
+            let service_content = render_service_definition(
+                &self.mihomo_service_name,
+                &self.mihomo_target_binary_path,
+                &self.mihomo_target_config_root,
+            );
+
+            if let Ok(existing) = fs::read_to_string(&self.mihomo_target_service_path)
+                && existing == service_content
+            {
+                return Ok(StageStatus::Skipped("service file unchanged".to_string()));
+            }
+            create_parent_dir(Path::new(&self.mihomo_target_service_path))?;
+            fs::write(&self.mihomo_target_service_path, &service_content)?;
+            self.service_manager()?.daemon_reload()?;
+            println!(
+                "{} Created service at {}",
+                DETAIL_PREFIX.cyan(),
+                self.mihomo_target_service_path.underline().yellow()
+            );
+            Ok(StageStatus::Installed)
+        }
     }
 
     /// Enable and start mihomo.service, ensuring both autostart and current-session state.
@@ -523,6 +560,9 @@ impl Mihoro {
         service_manager.stop(&self.mihomo_service_name)?;
         service_manager.disable(&self.mihomo_service_name)?;
 
+        // There is no service definition file on Windows; the autostart entry
+        // was removed by `disable` above.
+        #[cfg(unix)]
         delete_file(&self.mihomo_target_service_path, self.prefix.cyan())?;
         delete_file(&self.mihomo_target_config_path, self.prefix.cyan())?;
 
@@ -739,8 +779,9 @@ mod tests {
                     .ends_with("/Library/LaunchAgents/mihomo.plist")
             );
         } else {
+            // On Windows there is no service definition file.
             let expected_service_path = if cfg!(windows) {
-                "/tmp/test/systemd/mihomo"
+                ""
             } else {
                 "/tmp/test/systemd/mihomo.service"
             };

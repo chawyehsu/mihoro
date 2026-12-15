@@ -15,6 +15,7 @@ pub enum ServiceManagerKind {
     Auto,
     Systemd,
     Launchd,
+    Daemon,
 }
 
 impl ServiceManagerKind {
@@ -23,6 +24,7 @@ impl ServiceManagerKind {
             "auto" => Ok(Self::Auto),
             "systemd" => Ok(Self::Systemd),
             "launchd" => Ok(Self::Launchd),
+            "daemon" => Ok(Self::Daemon),
             _ => bail!("unsupported service manager: {value}"),
         }
     }
@@ -32,22 +34,39 @@ impl ServiceManagerKind {
 enum SelectedServiceManager {
     Systemd,
     Launchd,
+    Daemon,
 }
 
 pub struct ServiceManager {
     selected: SelectedServiceManager,
+    /// Path of the mihoro config file the daemon should load. Only used by the
+    /// Windows daemon backend; `None` falls back to the default config path.
+    config_path: Option<String>,
 }
 
 impl ServiceManager {
     pub fn new(kind: ServiceManagerKind) -> Result<Self> {
+        Self::new_with_config(kind, None)
+    }
+
+    pub fn new_with_config(kind: ServiceManagerKind, config_path: Option<String>) -> Result<Self> {
         let selected = select_service_manager(kind, std::env::consts::OS)?;
-        Ok(Self { selected })
+        Ok(Self {
+            selected,
+            config_path,
+        })
     }
 
     pub fn enable(&self, service: &str) -> Result<ExitStatus> {
         match self.selected {
             SelectedServiceManager::Systemd => Systemctl::new().enable(service).execute(),
             SelectedServiceManager::Launchd => launchd::enable(service),
+            #[cfg(windows)]
+            SelectedServiceManager::Daemon => {
+                daemon_ops::enable(service, self.config_path.as_deref())
+            }
+            #[cfg(not(windows))]
+            SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
@@ -55,6 +74,10 @@ impl ServiceManager {
         match self.selected {
             SelectedServiceManager::Systemd => Systemctl::new().start(service).execute(),
             SelectedServiceManager::Launchd => launchd::start(service),
+            #[cfg(windows)]
+            SelectedServiceManager::Daemon => daemon_ops::start(self.config_path.as_deref()),
+            #[cfg(not(windows))]
+            SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
@@ -62,6 +85,10 @@ impl ServiceManager {
         match self.selected {
             SelectedServiceManager::Systemd => Systemctl::new().stop(service).execute(),
             SelectedServiceManager::Launchd => launchd::stop(service),
+            #[cfg(windows)]
+            SelectedServiceManager::Daemon => daemon_ops::stop(),
+            #[cfg(not(windows))]
+            SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
@@ -69,6 +96,10 @@ impl ServiceManager {
         match self.selected {
             SelectedServiceManager::Systemd => Systemctl::new().restart(service).execute(),
             SelectedServiceManager::Launchd => launchd::restart(service),
+            #[cfg(windows)]
+            SelectedServiceManager::Daemon => daemon_ops::restart(self.config_path.as_deref()),
+            #[cfg(not(windows))]
+            SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
@@ -76,6 +107,10 @@ impl ServiceManager {
         match self.selected {
             SelectedServiceManager::Systemd => Systemctl::new().status(service).execute(),
             SelectedServiceManager::Launchd => launchd::status(service),
+            #[cfg(windows)]
+            SelectedServiceManager::Daemon => daemon_ops::status(),
+            #[cfg(not(windows))]
+            SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
@@ -83,6 +118,10 @@ impl ServiceManager {
         match self.selected {
             SelectedServiceManager::Systemd => Systemctl::new().disable(service).execute(),
             SelectedServiceManager::Launchd => launchd::disable(service),
+            #[cfg(windows)]
+            SelectedServiceManager::Daemon => daemon_ops::disable(service),
+            #[cfg(not(windows))]
+            SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
@@ -90,6 +129,10 @@ impl ServiceManager {
         match self.selected {
             SelectedServiceManager::Systemd => Systemctl::new().is_active(service),
             SelectedServiceManager::Launchd => launchd::is_active(service),
+            #[cfg(windows)]
+            SelectedServiceManager::Daemon => daemon_ops::is_active(),
+            #[cfg(not(windows))]
+            SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
@@ -97,6 +140,10 @@ impl ServiceManager {
         match self.selected {
             SelectedServiceManager::Systemd => Systemctl::new().is_enabled(service),
             SelectedServiceManager::Launchd => launchd::is_loaded(service),
+            #[cfg(windows)]
+            SelectedServiceManager::Daemon => daemon_ops::is_enabled(service),
+            #[cfg(not(windows))]
+            SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
@@ -104,6 +151,10 @@ impl ServiceManager {
         match self.selected {
             SelectedServiceManager::Systemd => Systemctl::new().daemon_reload().execute(),
             SelectedServiceManager::Launchd => Ok(std::process::Command::new("true").status()?),
+            #[cfg(windows)]
+            SelectedServiceManager::Daemon => daemon_ops::noop(),
+            #[cfg(not(windows))]
+            SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
@@ -111,6 +162,10 @@ impl ServiceManager {
         match self.selected {
             SelectedServiceManager::Systemd => Systemctl::new().reset_failed().execute(),
             SelectedServiceManager::Launchd => Ok(std::process::Command::new("true").status()?),
+            #[cfg(windows)]
+            SelectedServiceManager::Daemon => daemon_ops::noop(),
+            #[cfg(not(windows))]
+            SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
@@ -118,7 +173,82 @@ impl ServiceManager {
         match self.selected {
             SelectedServiceManager::Systemd => systemd::journalctl_logs(service),
             SelectedServiceManager::Launchd => launchd::logs(service),
+            #[cfg(windows)]
+            SelectedServiceManager::Daemon => daemon_ops::logs(),
+            #[cfg(not(windows))]
+            SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
+    }
+}
+
+/// Adapter between the [`ServiceManager`] operations and the Windows daemon:
+/// on Windows every verb maps to a daemon control operation instead of an
+/// external supervisor binary.
+#[cfg(windows)]
+mod daemon_ops {
+    use std::os::windows::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    use anyhow::Result;
+
+    use crate::daemon;
+
+    fn ok_status() -> Result<ExitStatus> {
+        Ok(ExitStatus::from_raw(0))
+    }
+
+    fn resolved_config_path(config_path: Option<&str>) -> String {
+        config_path
+            .map(str::to_string)
+            .unwrap_or_else(|| daemon::DEFAULT_CONFIG_PATH.to_string())
+    }
+
+    pub fn start(config_path: Option<&str>) -> Result<ExitStatus> {
+        daemon::start(&daemon::mihorod_path()?, &resolved_config_path(config_path))?;
+        ok_status()
+    }
+
+    pub fn stop() -> Result<ExitStatus> {
+        daemon::stop()?;
+        ok_status()
+    }
+
+    pub fn restart(config_path: Option<&str>) -> Result<ExitStatus> {
+        daemon::restart(&daemon::mihorod_path()?, &resolved_config_path(config_path))?;
+        ok_status()
+    }
+
+    pub fn enable(service: &str, config_path: Option<&str>) -> Result<ExitStatus> {
+        let command =
+            daemon::autostart_command(&daemon::mihorod_path()?, &resolved_config_path(config_path));
+        daemon::enable_autostart(service, &command)?;
+        ok_status()
+    }
+
+    pub fn disable(service: &str) -> Result<ExitStatus> {
+        daemon::disable_autostart(service)?;
+        ok_status()
+    }
+
+    pub fn status() -> Result<ExitStatus> {
+        Ok(ExitStatus::from_raw(daemon::print_status()))
+    }
+
+    pub fn logs() -> Result<ExitStatus> {
+        daemon::follow_log()?;
+        ok_status()
+    }
+
+    pub fn is_active() -> bool {
+        daemon::is_running()
+    }
+
+    pub fn is_enabled(service: &str) -> bool {
+        daemon::autostart_enabled(service)
+    }
+
+    pub fn noop() -> Result<ExitStatus> {
+        ok_status()
     }
 }
 
@@ -126,11 +256,11 @@ fn select_service_manager(kind: ServiceManagerKind, os: &str) -> Result<Selected
     match kind {
         ServiceManagerKind::Systemd => Ok(SelectedServiceManager::Systemd),
         ServiceManagerKind::Launchd => Ok(SelectedServiceManager::Launchd),
+        ServiceManagerKind::Daemon => Ok(SelectedServiceManager::Daemon),
         ServiceManagerKind::Auto => match os {
             "linux" => Ok(SelectedServiceManager::Systemd),
             "macos" => Ok(SelectedServiceManager::Launchd),
-            // Windows daemon support is wired up in a follow-up change.
-            "windows" => bail!("Windows daemon management is not supported yet"),
+            "windows" => Ok(SelectedServiceManager::Daemon),
             _ => bail!("unsupported operating system for auto service manager: {os}"),
         },
     }
@@ -162,6 +292,9 @@ pub fn resolve_service_path(config: &Config, service_name: &str) -> String {
             ))
             .to_string()
         }
+        // Windows has no service definition file; daemon coordination lives in
+        // `~/.local/state/mihoro` and the autostart entry in the registry.
+        "windows" => String::new(),
         _ => {
             let root = config
                 .service_root

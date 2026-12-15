@@ -35,8 +35,7 @@ use windows_sys::Win32::System::Threading::{
 
 /// The daemon state root, shared by `mihoro` and `mihorod`.
 pub const DAEMON_STATE_ROOT: &str = "~/.local/state/mihoro";
-/// Default mihoro config location when `mihorod serve` is started without one.
-pub const DEFAULT_CONFIG_PATH: &str = "~/.config/mihoro.toml";
+pub use crate::config::DEFAULT_CONFIG_PATH;
 /// Delay before the first mihomo spawn - the analog of systemd's
 /// `ExecStartPre=/usr/bin/sleep 1s`, giving a logon session time to settle.
 const START_DELAY: Duration = Duration::from_secs(1);
@@ -92,13 +91,18 @@ fn write_pid(path: &Path, pid: u32) -> Result<()> {
     Ok(())
 }
 
+/// `SYNCHRONIZE` access right - required to wait on a process handle, but not
+/// part of `PROCESS_QUERY_LIMITED_INFORMATION`. Defined locally because the
+/// windows-sys constant sits behind an unrelated feature flag.
+const SYNCHRONIZE: u32 = 0x0010_0000;
+
 /// Whether a process with the given PID is alive right now.
 pub fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
         if handle.is_null() {
             return false;
         }
@@ -112,7 +116,7 @@ pub fn pid_is_alive(pid: u32) -> bool {
 /// `false` if the process could not be opened (already gone, or permissions).
 fn terminate_pid(pid: u32) -> bool {
     unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        let handle = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
         if handle.is_null() {
             return false;
         }
@@ -264,33 +268,47 @@ pub fn is_running() -> bool {
     status().daemon_alive
 }
 
+/// Print a human-readable status summary and return a systemctl-style exit
+/// code: 0 when running, 3 when not.
+pub fn print_status() -> u32 {
+    let status = status();
+    match (status.daemon_alive, status.mihomo_alive) {
+        (true, true) => println!(
+            "mihorod (pid {}) is running; mihomo (pid {}) is running",
+            status.daemon_pid.unwrap_or_default(),
+            status.mihomo_pid.unwrap_or_default()
+        ),
+        (true, false) => println!(
+            "mihorod (pid {}) is running; mihomo is not running",
+            status.daemon_pid.unwrap_or_default()
+        ),
+        (false, _) => println!("mihorod is not running"),
+    }
+    u32::from(status.daemon_alive)
+}
+
 /// Stop the daemon and its mihomo child.
 ///
 /// Terminating the daemon is normally enough (Job Object `KILL_ON_JOB_CLOSE`),
 /// but the child PID is terminated too as a belt-and-braces measure, and stale
-/// PID files are always cleaned up.
+/// PID files are always cleaned up. Idempotent: stopping a stopped daemon is a
+/// no-op, mirroring `systemctl --user stop` on an inactive unit.
 pub fn stop() -> Result<()> {
     let layout = DaemonLayout::default();
-    let mut stopped = false;
 
     if let Some(pid) = read_pid(&layout.daemon_pid_file)
         && pid_is_alive(pid)
     {
         terminate_pid(pid);
-        stopped = true;
     }
     if let Some(pid) = read_pid(&layout.mihomo_pid_file)
         && pid_is_alive(pid)
     {
         terminate_pid(pid);
-        stopped = true;
     }
 
     let _ = fs::remove_file(&layout.daemon_pid_file);
     let _ = fs::remove_file(&layout.mihomo_pid_file);
-    if !stopped {
-        bail!("daemon is not running");
-    }
     Ok(())
 }
 
@@ -345,6 +363,16 @@ pub fn restart(mihorod_path: &Path, config_path: &str) -> Result<()> {
 
 const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
+/// Resolve the path of the `mihorod` daemon binary, expected to sit next to
+/// the running `mihoro` executable.
+pub fn mihorod_path() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let dir = exe
+        .parent()
+        .context("failed to resolve the mihoro executable directory")?;
+    Ok(dir.join("mihorod.exe"))
+}
+
 /// The autostart command registered in the Run key for a given daemon path.
 pub fn autostart_command(mihorod_path: &Path, config_path: &str) -> String {
     format!(
@@ -354,12 +382,17 @@ pub fn autostart_command(mihorod_path: &Path, config_path: &str) -> String {
     )
 }
 
-/// Whether the autostart entry exists.
-pub fn autostart_enabled(value_name: &str) -> bool {
+/// The current autostart command, if an entry exists.
+pub fn autostart_value(value_name: &str) -> Option<String> {
     windows_registry::CURRENT_USER
         .open(RUN_KEY_PATH)
         .and_then(|key| key.get_string(value_name))
-        .is_ok()
+        .ok()
+}
+
+/// Whether the autostart entry exists.
+pub fn autostart_enabled(value_name: &str) -> bool {
+    autostart_value(value_name).is_some()
 }
 
 /// Write the autostart entry (idempotent).
@@ -373,7 +406,11 @@ pub fn enable_autostart(value_name: &str, command: &str) -> Result<()> {
 /// Remove the autostart entry if present.
 pub fn disable_autostart(value_name: &str) -> Result<()> {
     if autostart_enabled(value_name) {
+        // `Key::open` requests read access only; removing a value needs write.
         windows_registry::CURRENT_USER
+            .options()
+            .read()
+            .write()
             .open(RUN_KEY_PATH)?
             .remove_value(value_name)?;
     }
@@ -631,6 +668,29 @@ mod tests {
     }
 
     #[test]
+    fn test_pid_is_alive_for_own_process() {
+        assert!(
+            pid_is_alive(std::process::id()),
+            "own process must be alive"
+        );
+    }
+
+    #[test]
+    fn test_pid_is_alive_for_spawned_child() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "ping", "-n", "5", "127.0.0.1", "> NUL"])
+            .spawn()
+            .expect("failed to spawn probe child");
+        let child_pid = child.id();
+        assert!(
+            pid_is_alive(child_pid),
+            "spawned child {child_pid} should be alive"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
     fn test_status_and_layout_paths() {
         let layout = DaemonLayout::default();
         assert!(layout.state_root.ends_with("mihoro"));
@@ -646,5 +706,24 @@ mod tests {
             command,
             "\"C:\\bin\\mihorod.exe\" serve --config \"C:\\cfg\\mihoro.toml\""
         );
+    }
+
+    #[test]
+    fn test_autostart_registry_roundtrip() -> Result<()> {
+        // Exercises the real HKCU Run key with a throwaway value name.
+        let name = format!("mihoro-it-{}", std::process::id());
+        let _ = disable_autostart(&name);
+        assert!(!autostart_enabled(&name));
+
+        enable_autostart(&name, "\"C:\\bin\\mihorod.exe\" serve")?;
+        assert!(autostart_enabled(&name));
+        assert_eq!(
+            autostart_value(&name).as_deref(),
+            Some("\"C:\\bin\\mihorod.exe\" serve")
+        );
+
+        disable_autostart(&name)?;
+        assert!(!autostart_enabled(&name));
+        Ok(())
     }
 }
