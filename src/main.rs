@@ -1,8 +1,10 @@
 mod cmd;
 mod config;
+#[cfg(unix)]
 mod cron;
 mod init;
 mod mihoro;
+#[cfg(unix)]
 mod proxy;
 mod resolve_mihomo_bin;
 mod service;
@@ -15,7 +17,7 @@ use anyhow::Result;
 use clap::{CommandFactory, Parser};
 use clap_complete::{
     generate,
-    shells::{Bash, Fish, Zsh},
+    shells::{Bash, Fish, PowerShell, Zsh},
 };
 use colored::Colorize;
 use reqwest::Client;
@@ -304,6 +306,12 @@ async fn cli() -> Result<()> {
             Some(ClapShell::Fish) => {
                 generate(Fish, &mut Args::command(), "mihoro", &mut io::stdout())
             }
+            Some(ClapShell::Powershell) => generate(
+                PowerShell,
+                &mut Args::command(),
+                "mihoro",
+                &mut io::stdout(),
+            ),
             _ => (),
         },
 

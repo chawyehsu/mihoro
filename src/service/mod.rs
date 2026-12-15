@@ -129,6 +129,8 @@ fn select_service_manager(kind: ServiceManagerKind, os: &str) -> Result<Selected
         ServiceManagerKind::Auto => match os {
             "linux" => Ok(SelectedServiceManager::Systemd),
             "macos" => Ok(SelectedServiceManager::Launchd),
+            // Windows daemon support is wired up in a follow-up change.
+            "windows" => bail!("Windows daemon management is not supported yet"),
             _ => bail!("unsupported operating system for auto service manager: {os}"),
         },
     }

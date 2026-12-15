@@ -37,6 +37,7 @@ jiff = "1.0"
 tar = "0.4"
 dialoguer = { version = "0.12", default-features = false }
 self_update = { version = "1.4", features = ["async"], optional = true }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 3

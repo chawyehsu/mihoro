@@ -142,10 +142,8 @@ pub enum ClapShell {
     Fish,
     /// Generate zsh completions
     Zsh,
-    // #[command(about = "Generate powershell completions")]
-    // Powershell,
-    // #[command(about = "Generate elvish completions")]
-    // Elvish,
+    /// Generate powershell completions
+    Powershell,
 }
 
 #[derive(Subcommand)]

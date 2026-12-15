@@ -252,6 +252,56 @@ pub fn extract_gzip(from_path: &Path, to_path: &str, prefix: impl std::fmt::Disp
     Ok(())
 }
 
+/// Extract a single-file zip archive to `to_path`.
+///
+/// mihomo ships Windows release artifacts as zip archives containing the raw
+/// executable; the first non-directory entry is extracted.
+pub fn extract_zip(from_path: &Path, to_path: &str, prefix: impl std::fmt::Display) -> Result<()> {
+    create_parent_dir(Path::new(to_path))?;
+
+    let file = File::open(from_path)
+        .with_context(|| format!("failed to open zip archive '{}'", from_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)?;
+
+    let index = (0..archive.len())
+        .find(|&i| {
+            archive
+                .by_index(i)
+                .map(|entry| !entry.is_dir())
+                .unwrap_or(false)
+        })
+        .ok_or_else(|| anyhow::anyhow!("zip archive contains no files"))?;
+
+    let entry_name = archive.by_index(index)?.name()?.to_string();
+    let mut entry = archive.by_index(index)?;
+    let mut file = File::create(to_path)?;
+    io::copy(&mut entry, &mut file)?;
+
+    println!(
+        "{} Extracted {} to {}",
+        prefix,
+        entry_name,
+        to_path.underline().yellow()
+    );
+    Ok(())
+}
+
+/// Extract the downloaded mihomo release artifact into place.
+///
+/// Dispatches on the target OS: Windows artifacts are zips, everything else is
+/// a gzip of the raw binary.
+pub fn extract_binary(
+    from_path: &Path,
+    to_path: &str,
+    prefix: impl std::fmt::Display,
+) -> Result<()> {
+    if std::env::consts::OS == "windows" {
+        extract_zip(from_path, to_path, prefix)
+    } else {
+        extract_gzip(from_path, to_path, prefix)
+    }
+}
+
 /// Try and decode a base64 encoded file in place.
 ///
 /// Decodes the base64 encoded content of a file in place and writes the decoded content back to the
@@ -358,6 +408,30 @@ mod tests {
 
         let content = fs::read_to_string(&output_path)?;
         assert_eq!(content, "test content");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_extract_zip_extracts_first_file_entry() -> Result<()> {
+        let dir = tempdir()?;
+        let zip_path = dir.path().join("test.zip");
+        let output_path = dir.path().join("output.bin");
+
+        // Create a simple single-file zip archive
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let zip_file = fs::File::create(&zip_path)?;
+        let mut writer = zip::ZipWriter::new(zip_file);
+        writer.start_file("mihomo.exe", SimpleFileOptions::default())?;
+        writer.write_all(b"test content")?;
+        writer.finish()?;
+
+        extract_zip(&zip_path, output_path.to_str().unwrap(), "prefix")?;
+
+        let content = fs::read(&output_path)?;
+        assert_eq!(content, b"test content");
 
         Ok(())
     }

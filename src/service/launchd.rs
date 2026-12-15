@@ -1,5 +1,10 @@
 use std::env;
+// `launchd` operations are macOS-only at runtime; this module still needs to
+// compile on every target, so map `ExitStatus::from_raw` per platform.
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use std::os::windows::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
