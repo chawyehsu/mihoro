@@ -3,7 +3,7 @@ use std::{
     cmp::min,
     fs::{self, File},
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -24,6 +24,15 @@ use truncatable::Truncatable;
 pub const MAX_RETRIES: usize = 3;
 pub const DETAIL_PREFIX: &str = "   ";
 pub const MIHORO_GITHUB_MIRROR_ENV: &str = "MIHORO_GITHUB_MIRROR";
+
+/// Sibling staging path for an atomic download-then-rename into `path`.
+fn staging_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "download".to_string());
+    path.with_file_name(format!("{file_name}.tmp-{}", std::process::id()))
+}
 
 /// Shared retry strategy for HTTP operations.
 ///
@@ -101,7 +110,7 @@ pub fn resolve_download_url(url: &str) -> Cow<'_, str> {
 ///
 /// Performs the initial request, then retries up to [`MAX_RETRIES`] more times on any
 /// failure (connection, HTTP status, stream, or IO error). Each attempt truncates the
-/// destination file.
+/// temporary staging file; the destination is only replaced after a complete download.
 pub async fn download_file(
     client: &Client,
     url: &str,
@@ -130,6 +139,16 @@ pub async fn download_file(
 
 /// Single-shot download with progress bar. Called by [`download_file`] on each retry.
 ///
+/// The payload is written to a sibling temporary file and renamed into place
+/// only after the download completes. This has two benefits:
+///
+/// * a failed attempt never truncates or corrupts the existing file;
+/// * the replacement works even while another process holds the target open.
+///   mihomo memory-maps its geodata files, and a mapped section cannot be
+///   written to in place on Windows (os error 1224,
+///   `ERROR_USER_MAPPED_FILE`), but renaming over the mapped file works
+///   because mihomo opens them with `FILE_SHARE_DELETE`.
+///
 /// Renders a progress bar if content-length is available from the url headers provided. If not,
 /// renders a spinner to indicate that something is downloading. On failure the bar is cleared so
 /// the next retry renders cleanly.
@@ -150,6 +169,10 @@ async fn download_file_once(
 
     // Create parent directory for download destination if not exists
     create_parent_dir(path)?;
+
+    // Stage the download next to the destination (same volume, so the final
+    // rename is a cheap metadata operation).
+    let temp_path = staging_path(path);
 
     // Create shared http client for multiple downloads when possible
     let res = client
@@ -188,9 +211,10 @@ async fn download_file_once(
     pb.set_message(format!("{truncated_url}"));
 
     // Perform the streamed write in a scoped async block so we can clean up the progress bar
-    // regardless of success or failure.
+    // regardless of success or failure. The payload goes to the staging file; the file handle
+    // is dropped (and flushed) before the final rename below.
     let result: Result<()> = async {
-        let mut file = File::create(path)?;
+        let mut file = File::create(&temp_path)?;
         let mut downloaded: u64 = 0;
         let mut stream = res.bytes_stream();
 
@@ -207,12 +231,24 @@ async fn download_file_once(
                 pb.inc(chunk.len() as u64);
             }
         }
+        file.flush()?;
         Ok(())
     }
     .await;
 
     match &result {
         Ok(()) => {
+            // Swap the fully downloaded file into place.
+            if let Err(err) = fs::rename(&temp_path, path) {
+                let _ = fs::remove_file(&temp_path);
+                result?;
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to move downloaded file into place at '{}'",
+                        path.display()
+                    )
+                });
+            }
             // Clear the progress bar and print a single summary line so the output
             // stays visually aligned inside the stage body output.
             pb.finish_and_clear();
@@ -223,7 +259,11 @@ async fn download_file_once(
             );
         }
         // Clear the bar before the outer retry loop prints its next message.
-        Err(_) => pb.finish_and_clear(),
+        // The staging file is removed so a failed attempt leaves nothing behind.
+        Err(_) => {
+            pb.finish_and_clear();
+            let _ = fs::remove_file(&temp_path);
+        }
     }
 
     result
