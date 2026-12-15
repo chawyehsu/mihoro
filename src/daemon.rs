@@ -708,12 +708,23 @@ mod tests {
         );
     }
 
+    /// Removes the autostart entry when the test ends, success or panic, so a
+    /// failing assertion can never leak a Run key value.
+    struct AutostartGuard<'a>(&'a str);
+
+    impl Drop for AutostartGuard<'_> {
+        fn drop(&mut self) {
+            let _ = disable_autostart(self.0);
+        }
+    }
+
     #[test]
     fn test_autostart_registry_roundtrip() -> Result<()> {
         // Exercises the real HKCU Run key with a throwaway value name.
         let name = format!("mihoro-it-{}", std::process::id());
         let _ = disable_autostart(&name);
         assert!(!autostart_enabled(&name));
+        let _guard = AutostartGuard(&name);
 
         enable_autostart(&name, "\"C:\\bin\\mihorod.exe\" serve")?;
         assert!(autostart_enabled(&name));

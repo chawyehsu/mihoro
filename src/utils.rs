@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use colored::Colorize;
 use flate2::read::GzDecoder;
@@ -341,6 +341,62 @@ pub fn extract_zip_entry(
     Ok(())
 }
 
+/// Extract a named file from a release archive (zip on Windows, tar.gz
+/// elsewhere) to `to_path`.
+pub fn extract_archive_entry(
+    from_path: &Path,
+    entry_name: &str,
+    to_path: &Path,
+    prefix: impl std::fmt::Display,
+) -> Result<()> {
+    if std::env::consts::OS == "windows" {
+        extract_zip_entry(from_path, entry_name, to_path, prefix)
+    } else {
+        extract_tar_gz_entry(from_path, entry_name, to_path, prefix)
+    }
+}
+
+/// Extract a named file from a tar.gz archive to `to_path`.
+///
+/// Used by the self-updater to pull the `mihoro` binary out of the Unix
+/// release asset (which also contains `LICENSE` and `README.md`).
+pub fn extract_tar_gz_entry(
+    from_path: &Path,
+    entry_name: &str,
+    to_path: &Path,
+    prefix: impl std::fmt::Display,
+) -> Result<()> {
+    create_parent_dir(to_path)?;
+
+    let file = File::open(from_path)
+        .with_context(|| format!("failed to open archive '{}'", from_path.display()))?;
+    let decoder = GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+
+    let mut matched = false;
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let name = entry.path()?.to_string_lossy().to_string();
+        if name == entry_name || name.ends_with(&format!("/{entry_name}")) {
+            let mut out = File::create(to_path)?;
+            io::copy(&mut entry, &mut out)?;
+            matched = true;
+            break;
+        }
+    }
+    if !matched {
+        bail!("`{entry_name}` not found in the tar.gz archive");
+    }
+
+    println!(
+        "{} Extracted {} to {}",
+        prefix,
+        entry_name,
+        to_path.display().to_string().underline().yellow()
+    );
+    Ok(())
+}
+
 /// Try and decode a base64 encoded file in place.
 ///
 /// Decodes the base64 encoded content of a file in place and writes the decoded content back to the
@@ -471,6 +527,42 @@ mod tests {
 
         let content = fs::read(&output_path)?;
         assert_eq!(content, b"test content");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_extract_tar_gz_entry_extracts_named_file() -> Result<()> {
+        let dir = tempdir()?;
+        let tgz_path = dir.path().join("test.tar.gz");
+        let output_path = dir.path().join("output.bin");
+
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use tar::Builder;
+
+        let tar_gz = fs::File::create(&tgz_path)?;
+        let encoder = GzEncoder::new(tar_gz, Compression::default());
+        let mut builder = Builder::new(encoder);
+
+        let content = b"binary content";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder.append_data(&mut header, "mihoro", &content[..])?;
+
+        let license = b"MIT\n";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(license.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, "LICENSE", &license[..])?;
+
+        builder.into_inner()?.finish()?;
+
+        extract_tar_gz_entry(&tgz_path, "mihoro", &output_path, "prefix")?;
+        assert_eq!(fs::read(&output_path)?, content);
 
         Ok(())
     }

@@ -65,7 +65,7 @@ You can also proxy GitHub-hosted runtime downloads by setting `MIHORO_GITHUB_MIR
 MIHORO_GITHUB_MIRROR=https://gh-proxy.org mihoro init
 ```
 
-Note that this only applies to GitHub-hosted resource downloads and does not affect `mihoro upgrade` yet.
+Note that this applies to GitHub-hosted resource downloads (including the asset download in `mihoro upgrade`); GitHub API requests such as the version listing always go to `api.github.com` directly.
 
 The generated config uses sensible defaults, including `metacubexd` as the managed dashboard:
 
@@ -264,7 +264,7 @@ Accepted limitations of the user-space design (by design, see [ADR-0001](docs/ad
 
 - the daemon starts at logon only (never at boot);
 - if `mihorod` itself dies, nothing restarts it until the next logon;
-- `mihoro upgrade` temporarily stops and restarts the daemon to replace `mihorod.exe`;
+- `mihoro upgrade` temporarily stops and restarts the daemon to replace `mihorod.exe` - only after all downloads have finished, so a proxied connection keeps working throughout;
 - simultaneous logon sessions share mihomo's ports - only the first daemon wins;
 - cron-based auto-update (`mihoro cron`) and proxy export commands (`mihoro proxy`) are not yet supported on Windows.
 
