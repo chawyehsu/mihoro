@@ -1,8 +1,10 @@
 mod cmd;
 mod config;
+#[cfg(unix)]
 mod cron;
 mod init;
 mod mihoro;
+#[cfg(unix)]
 mod proxy;
 mod resolve_mihomo_bin;
 mod service;
