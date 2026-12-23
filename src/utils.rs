@@ -3,7 +3,7 @@ use std::{
     cmp::min,
     fs::{self, File},
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -24,6 +24,15 @@ use truncatable::Truncatable;
 pub const MAX_RETRIES: usize = 3;
 pub const DETAIL_PREFIX: &str = "   ";
 pub const MIHORO_GITHUB_MIRROR_ENV: &str = "MIHORO_GITHUB_MIRROR";
+
+/// Sibling staging path for an atomic download-then-rename into `path`.
+fn staging_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "download".to_string());
+    path.with_file_name(format!("{file_name}.tmp-{}", std::process::id()))
+}
 
 /// Shared retry strategy for HTTP operations.
 ///
@@ -101,7 +110,7 @@ pub fn resolve_download_url(url: &str) -> Cow<'_, str> {
 ///
 /// Performs the initial request, then retries up to [`MAX_RETRIES`] more times on any
 /// failure (connection, HTTP status, stream, or IO error). Each attempt truncates the
-/// destination file.
+/// temporary staging file; the destination is only replaced after a complete download.
 pub async fn download_file(
     client: &Client,
     url: &str,
@@ -128,7 +137,25 @@ pub async fn download_file(
     .await
 }
 
+/// Follow a symlinked download destination so a staged rename lands on its
+/// target (as the previous in-place write did) instead of replacing the link
+/// itself. Destinations that do not exist yet (first download) keep their
+/// path.
+fn resolve_destination(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Single-shot download with progress bar. Called by [`download_file`] on each retry.
+///
+/// The payload is written to a sibling temporary file and renamed into place
+/// only after the download completes. This has two benefits:
+///
+/// * a failed attempt never truncates or corrupts the existing file;
+/// * the replacement works even while another process holds the target open.
+///   mihomo memory-maps its geodata files, and a mapped section cannot be
+///   written to in place on Windows (os error 1224,
+///   `ERROR_USER_MAPPED_FILE`), but renaming over the mapped file works
+///   because mihomo opens them with `FILE_SHARE_DELETE`.
 ///
 /// Renders a progress bar if content-length is available from the url headers provided. If not,
 /// renders a spinner to indicate that something is downloading. On failure the bar is cleared so
@@ -147,6 +174,15 @@ async fn download_file_once(
 
     // Create parent directory for download destination if not exists
     create_parent_dir(path)?;
+    let display_path = path.to_path_buf();
+
+    // Stage next to the resolved destination (same volume, so the final
+    // rename is a cheap metadata operation).
+    let path: &Path = &resolve_destination(path);
+
+    // Stage the download next to the destination (same volume, so the final
+    // rename is a cheap metadata operation).
+    let temp_path = staging_path(path);
 
     // Create shared http client for multiple downloads when possible
     let res = client
@@ -185,9 +221,25 @@ async fn download_file_once(
     pb.set_message(format!("{truncated_url}"));
 
     // Perform the streamed write in a scoped async block so we can clean up the progress bar
-    // regardless of success or failure.
+    // regardless of success or failure. The payload goes to the staging file; the file handle
+    // is dropped (and flushed) before the final rename below.
     let result: Result<()> = async {
-        let mut file = File::create(path)?;
+        // Created owner-only from the outset: credential-bearing payloads
+        // must not be readable by other local users during the download
+        // window. `preserve_dest_permissions` restores the destination's
+        // (possibly wider) mode after the payload is fully written.
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&temp_path)?
+        };
+        #[cfg(not(unix))]
+        let mut file = File::create(&temp_path)?;
         let mut downloaded: u64 = 0;
         let mut stream = res.bytes_stream();
 
@@ -210,20 +262,123 @@ async fn download_file_once(
 
     match &result {
         Ok(()) => {
+            // Copy the replaced file's permissions/security onto the staging
+            // file before the rename (unix: mode bits, Windows: DACL), so a
+            // user-tightened destination is not silently widened.
+            preserve_dest_permissions(&temp_path, path);
+            // Swap the fully downloaded file into place.
+            if let Err(err) = fs::rename(&temp_path, path) {
+                let _ = fs::remove_file(&temp_path);
+                result?;
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to move downloaded file into place at '{}'",
+                        path.display()
+                    )
+                });
+            }
             // Clear the progress bar and print a single summary line so the output
             // stays visually aligned inside the stage body output.
             pb.finish_and_clear();
             println!(
                 "{} Downloaded to {}",
                 DETAIL_PREFIX.cyan(),
-                path.to_str().unwrap_or("").underline()
+                display_path.to_str().unwrap_or("").underline()
             );
         }
         // Clear the bar before the outer retry loop prints its next message.
-        Err(_) => pb.finish_and_clear(),
+        // The staging file is removed so a failed attempt leaves nothing behind.
+        Err(_) => {
+            pb.finish_and_clear();
+            let _ = fs::remove_file(&temp_path);
+        }
     }
 
     result
+}
+
+/// On unix, copy the destination's permissions onto the staging file that is
+/// about to replace it.
+///
+/// A staging file is created with default umask permissions, so renaming it
+/// over an existing destination would reset a user-tightened mode (e.g. 0600
+/// on a subscription config containing credentials) to the umask default.
+#[cfg(unix)]
+fn preserve_dest_permissions(staging: &Path, dest: &Path) {
+    if let Ok(meta) = fs::metadata(dest) {
+        let _ = fs::set_permissions(staging, meta.permissions());
+    }
+}
+
+/// On Windows, copy the destination's DACL onto the staging file that is
+/// about to replace it.
+///
+/// A staged file inherits the directory's ACL, so renaming it over a
+/// destination whose inheritance was explicitly broken (a tightened DACL)
+/// would silently widen access to the replacement. Best-effort: failures are
+/// ignored and the replacement keeps the directory-inherited ACL.
+#[cfg(windows)]
+fn preserve_dest_permissions(staging: &Path, dest: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+    };
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    unsafe {
+        let dest_w = wide(dest);
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let mut dacl = std::ptr::null_mut();
+        if GetNamedSecurityInfoW(
+            dest_w.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut sd,
+        ) != ERROR_SUCCESS
+        {
+            return;
+        }
+
+        // Preserve whether the destination's DACL was protected from
+        // inheritance so the replacement keeps the same hardening.
+        let mut control: u16 = 0;
+        let mut revision: u32 = 0;
+        let protected = if GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0
+            && control & SE_DACL_PROTECTED != 0
+        {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            0
+        };
+
+        let mut staging_w = wide(staging);
+        SetNamedSecurityInfoW(
+            staging_w.as_mut_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | protected,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            dacl,
+            std::ptr::null_mut(),
+        );
+
+        LocalFree(sd);
+    }
 }
 
 pub fn delete_file(path: &str, prefix: impl std::fmt::Display) -> Result<()> {
@@ -423,6 +578,63 @@ mod tests {
         delete_file(file_path.to_str().unwrap(), "prefix")?;
 
         assert!(!file_path.exists());
+        Ok(())
+    }
+
+    /// The staged replacement must follow a symlinked destination and land on
+    /// its target (matching the previous in-place write), not replace the
+    /// link itself.
+    #[cfg(unix)]
+    #[test]
+    fn test_resolve_destination_follows_symlink() -> Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir()?;
+        let target = dir.path().join("target.yaml");
+        fs::write(&target, b"x")?;
+        let link = dir.path().join("link.yaml");
+        symlink(&target, &link)?;
+        // Compare canonically: if TMPDIR contains a symlink component, the
+        // resolver resolves it while the plain path keeps it.
+        let expected = fs::canonicalize(&target)?;
+        assert_eq!(resolve_destination(&link), expected);
+
+        // Destinations that do not exist yet keep their path.
+        let absent = dir.path().join("absent.yaml");
+        assert_eq!(resolve_destination(&absent), absent);
+        Ok(())
+    }
+
+    /// Replacing a destination must not widen a user-tightened mode: the
+    /// staging file inherits the replaced file's permissions before the
+    /// rename.
+    #[cfg(unix)]
+    #[test]
+    fn test_preserve_dest_permissions_copies_mode() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir()?;
+        let dest = dir.path().join("config.yaml");
+        fs::write(&dest, b"old")?;
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o600))?;
+
+        let staging = dir.path().join("config.yaml.tmp-123");
+        fs::write(&staging, b"new")?;
+        preserve_dest_permissions(&staging, &dest);
+
+        let mode = fs::metadata(&staging)?.permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        Ok(())
+    }
+
+    /// A missing destination (first download) is simply left alone.
+    #[cfg(unix)]
+    #[test]
+    fn test_preserve_dest_permissions_ignores_missing_destination() -> Result<()> {
+        let dir = tempdir()?;
+        let staging = dir.path().join("new.tmp");
+        fs::write(&staging, b"new")?;
+        preserve_dest_permissions(&staging, &dir.path().join("absent"));
         Ok(())
     }
 
