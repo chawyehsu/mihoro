@@ -1,18 +1,3 @@
-mod cmd;
-mod config;
-#[cfg(unix)]
-mod cron;
-mod init;
-mod mihoro;
-#[cfg(unix)]
-mod proxy;
-mod resolve_mihomo_bin;
-mod service;
-mod ui;
-#[cfg(feature = "self_update")]
-mod upgrade;
-mod utils;
-
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
 use clap_complete::{
@@ -23,8 +8,13 @@ use colored::Colorize;
 use reqwest::Client;
 use std::{future::Future, io, time::Duration};
 
-use cmd::{Args, ClapShell, Commands};
-use mihoro::{Mihoro, StageStatus};
+use mihoro::cmd::{Args, ClapShell, Commands};
+#[cfg(feature = "self_update")]
+use mihoro::upgrade;
+use mihoro::{
+    init,
+    mihoro::{Mihoro, StageStatus},
+};
 
 struct StageReport {
     entries: Vec<(&'static str, StageStatus)>,
