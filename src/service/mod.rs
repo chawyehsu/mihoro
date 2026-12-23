@@ -39,22 +39,12 @@ enum SelectedServiceManager {
 
 pub struct ServiceManager {
     selected: SelectedServiceManager,
-    /// Path of the mihoro config file the daemon should load. Only used by the
-    /// Windows daemon backend; `None` falls back to the default config path.
-    config_path: Option<String>,
 }
 
 impl ServiceManager {
     pub fn new(kind: ServiceManagerKind) -> Result<Self> {
-        Self::new_with_config(kind, None)
-    }
-
-    pub fn new_with_config(kind: ServiceManagerKind, config_path: Option<String>) -> Result<Self> {
         let selected = select_service_manager(kind, std::env::consts::OS)?;
-        Ok(Self {
-            selected,
-            config_path,
-        })
+        Ok(Self { selected })
     }
 
     pub fn enable(&self, service: &str) -> Result<ExitStatus> {
@@ -62,9 +52,7 @@ impl ServiceManager {
             SelectedServiceManager::Systemd => Systemctl::new().enable(service).execute(),
             SelectedServiceManager::Launchd => launchd::enable(service),
             #[cfg(windows)]
-            SelectedServiceManager::Daemon => {
-                daemon_ops::enable(service, self.config_path.as_deref())
-            }
+            SelectedServiceManager::Daemon => daemon_ops::enable(service),
             #[cfg(not(windows))]
             SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
@@ -75,7 +63,7 @@ impl ServiceManager {
             SelectedServiceManager::Systemd => Systemctl::new().start(service).execute(),
             SelectedServiceManager::Launchd => launchd::start(service),
             #[cfg(windows)]
-            SelectedServiceManager::Daemon => daemon_ops::start(self.config_path.as_deref()),
+            SelectedServiceManager::Daemon => daemon_ops::start(service),
             #[cfg(not(windows))]
             SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
@@ -97,7 +85,7 @@ impl ServiceManager {
             SelectedServiceManager::Systemd => Systemctl::new().restart(service).execute(),
             SelectedServiceManager::Launchd => launchd::restart(service),
             #[cfg(windows)]
-            SelectedServiceManager::Daemon => daemon_ops::restart(self.config_path.as_deref()),
+            SelectedServiceManager::Daemon => daemon_ops::restart(service),
             #[cfg(not(windows))]
             SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
@@ -189,7 +177,7 @@ mod daemon_ops {
     use std::os::windows::process::ExitStatusExt;
     use std::process::ExitStatus;
 
-    use anyhow::Result;
+    use anyhow::{Result, bail};
 
     use crate::daemon;
 
@@ -197,14 +185,35 @@ mod daemon_ops {
         Ok(ExitStatus::from_raw(0))
     }
 
-    fn resolved_config_path(config_path: Option<&str>) -> String {
-        config_path
-            .map(str::to_string)
-            .unwrap_or_else(|| daemon::DEFAULT_CONFIG_PATH.to_string())
+    /// Verify-only: the Run-key entry and the daemon definition are written
+    /// by registration (`mihoro init`), so enabling here only checks the
+    /// entry exists - Unix parity, where enabling a nonexistent unit fails.
+    pub fn enable(service: &str) -> Result<ExitStatus> {
+        if !daemon::autostart_enabled(service) {
+            bail!("`{service}` is not registered - run `mihoro init` first");
+        }
+        ok_status()
     }
 
-    pub fn start(config_path: Option<&str>) -> Result<ExitStatus> {
-        daemon::start(&daemon::mihorod_path()?, &resolved_config_path(config_path))?;
+    /// The checks every daemon-control verb must pass before touching the
+    /// running daemon: the Run-key entry exists, the rendered definition
+    /// loads, and the definition belongs to the requested service.
+    fn ensure_registered_for(service: &str) -> Result<()> {
+        if !daemon::autostart_enabled(service) {
+            bail!("`{service}` is not registered - run `mihoro init` first");
+        }
+        let definition = daemon::read_definition()?;
+        daemon::ensure_definition_matches(&definition, service)
+    }
+
+    pub fn start(service: &str) -> Result<ExitStatus> {
+        ensure_registered_for(service)?;
+        if daemon::is_running() {
+            // Idempotent, like `systemctl --user start` on an active unit:
+            // the daemon supervises whatever its definition says.
+            return ok_status();
+        }
+        daemon::start(&daemon::mihorod_path()?)?;
         ok_status()
     }
 
@@ -213,15 +222,12 @@ mod daemon_ops {
         ok_status()
     }
 
-    pub fn restart(config_path: Option<&str>) -> Result<ExitStatus> {
-        daemon::restart(&daemon::mihorod_path()?, &resolved_config_path(config_path))?;
-        ok_status()
-    }
-
-    pub fn enable(service: &str, config_path: Option<&str>) -> Result<ExitStatus> {
-        let command =
-            daemon::autostart_command(&daemon::mihorod_path()?, &resolved_config_path(config_path));
-        daemon::enable_autostart(service, &command)?;
+    pub fn restart(service: &str) -> Result<ExitStatus> {
+        // Check BEFORE stopping: a typo'd or unregistered name, or a
+        // definition belonging to another service, must never kill the
+        // running daemon.
+        ensure_registered_for(service)?;
+        daemon::restart(&daemon::mihorod_path()?)?;
         ok_status()
     }
 

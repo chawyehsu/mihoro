@@ -15,13 +15,7 @@ const REPO_NAME: &str = "mihoro";
 /// mihomo proxy is still running, because the user may need that very proxy to
 /// reach GitHub in the first place. Only the purely-local file swap happens
 /// with the daemon torn down.
-pub async fn run_upgrade(
-    no_confirm: bool,
-    target: Option<String>,
-    config_path: &str,
-) -> Result<()> {
-    #[cfg(not(windows))]
-    let _ = config_path;
+pub async fn run_upgrade(no_confirm: bool, target: Option<String>) -> Result<()> {
     let prefix = "mihoro:";
 
     println!("{} Checking for mihoro updates...", prefix.cyan());
@@ -195,7 +189,10 @@ pub async fn run_upgrade(
     let restart_error = if daemon_was_running {
         match crate::daemon::mihorod_path() {
             Ok(mihorod) if mihorod.exists() => {
-                match crate::daemon::restart(&mihorod, config_path) {
+                // The daemon re-reads the rendered definition itself, which
+                // is the answer to "what was running": there is only ever
+                // one definition. The daemon is already stopped, so start.
+                match crate::daemon::start(&mihorod) {
                     Ok(()) => {
                         println!("{} Restarted mihorod daemon", prefix.green());
                         None

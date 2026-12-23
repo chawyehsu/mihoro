@@ -331,7 +331,7 @@ async fn cli() -> Result<()> {
                     }
                 }
             } else {
-                upgrade::run_upgrade(*yes, target.clone(), &mihoro.config_path).await?;
+                upgrade::run_upgrade(*yes, target.clone()).await?;
             }
         }
 

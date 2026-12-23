@@ -6,6 +6,15 @@
 //! backoff, and keeps both processes in a Job Object so that terminating the
 //! daemon always tears down the child.
 //!
+//! The durable supervision definition is a rendered file in the daemon state
+//! directory (`daemon.toml`, see [`DaemonDefinition`]): written only by
+//! registration (`mihoro init`), it pins the mihomo binary path, config root,
+//! and service name - the Windows analog of a systemd unit or launchd plist.
+//! The HKCU Run-key autostart entry is a constant trigger (`mihorod serve`)
+//! that launches the daemon, which loads the definition at startup. Control
+//! verbs (`start`, `restart`, and the self-upgrade restore) never take
+//! supervision inputs from the invoking CLI's config path.
+//!
 //! Coordination with `mihoro` happens through PID files under
 //! `~/.local/state/mihoro` - no sockets, no named pipes.
 
@@ -20,6 +29,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
 use shellexpand::tilde;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, HANDLE,
@@ -41,7 +51,6 @@ use windows_sys::Win32::System::Threading::{
 
 /// The daemon state root, shared by `mihoro` and `mihorod`.
 pub const DAEMON_STATE_ROOT: &str = "~/.local/state/mihoro";
-pub use crate::config::DEFAULT_CONFIG_PATH;
 /// Delay before the first mihomo spawn - the analog of systemd's
 /// `ExecStartPre=/usr/bin/sleep 1s`, giving a logon session time to settle.
 const START_DELAY: Duration = Duration::from_secs(1);
@@ -526,17 +535,17 @@ fn detach_stdio_handles() {
 /// The daemon lives in its own (hidden) process group with no stdio. `CREATE_BREAKAWAY_FROM_JOB`
 /// lets it escape a job imposed by an interactive shell so it can set up its
 /// own Job Object.
-fn spawn_detached(mihorod_path: &Path, config_path: &str) -> Result<Child> {
+fn spawn_detached(mihorod_path: &Path) -> Result<Child> {
     detach_stdio_handles();
     let spawn = |breakaway: bool| {
         let mut flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
         if breakaway {
             flags |= CREATE_BREAKAWAY_FROM_JOB;
         }
+        // The trigger is bare: every supervision input comes from the
+        // rendered definition the daemon loads at startup.
         Command::new(mihorod_path)
             .arg("serve")
-            .arg("--config")
-            .arg(config_path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -588,7 +597,10 @@ fn wait_for_daemon_ready(mut child: Child) -> Result<()> {
 }
 
 /// Start the daemon if it is not already running (idempotent).
-pub fn start(mihorod_path: &Path, config_path: &str) -> Result<()> {
+///
+/// The daemon loads its supervision inputs from the rendered definition at
+/// startup; the caller passes no configuration.
+pub fn start(mihorod_path: &Path) -> Result<()> {
     if is_running() {
         return Ok(());
     }
@@ -598,7 +610,7 @@ pub fn start(mihorod_path: &Path, config_path: &str) -> Result<()> {
             mihorod_path.display()
         );
     }
-    let child = spawn_detached(mihorod_path, config_path)?;
+    let child = spawn_detached(mihorod_path)?;
     wait_for_daemon_ready(child)
 }
 
@@ -607,9 +619,9 @@ pub fn start(mihorod_path: &Path, config_path: &str) -> Result<()> {
 /// A failed stop propagates: if termination was denied, silently starting on
 /// top would either be refused by the single-instance lock or leave two
 /// supervisors competing.
-pub fn restart(mihorod_path: &Path, config_path: &str) -> Result<()> {
+pub fn restart(mihorod_path: &Path) -> Result<()> {
     stop()?;
-    start(mihorod_path, config_path)
+    start(mihorod_path)
 }
 
 // ---------------------------------------------------------------------------
@@ -628,13 +640,12 @@ pub fn mihorod_path() -> Result<PathBuf> {
     Ok(dir.join("mihorod.exe"))
 }
 
-/// The autostart command registered in the Run key for a given daemon path.
-pub fn autostart_command(mihorod_path: &Path, config_path: &str) -> String {
-    format!(
-        "\"{}\" serve --config \"{}\"",
-        mihorod_path.display(),
-        config_path
-    )
+/// The autostart command registered in the Run key: a constant trigger. The
+/// entry only launches `mihorod serve`, which loads the rendered definition
+/// from the state directory - the analog of launchd bootstrap naming a plist
+/// rather than carrying the program arguments itself.
+pub fn autostart_command(mihorod_path: &Path) -> String {
+    format!("\"{}\" serve", mihorod_path.display())
 }
 
 /// The current autostart command, if an entry exists.
@@ -670,6 +681,191 @@ pub fn disable_autostart(value_name: &str) -> Result<()> {
             .remove_value(value_name)?;
     }
     Ok(())
+}
+
+/// Names of Run-key entries whose command launches `mihorod serve`: the
+/// registrations mihoro owns. The command shape doubles as the ownership
+/// check for the single-registration rule. A missing Run key (a fresh
+/// profile) reads as no registrations.
+pub fn registered_mihorod_services() -> Result<Vec<String>> {
+    // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND): `open` fails with this when
+    // the Run key does not exist yet, which must read as "no registrations"
+    // rather than an error - `enable_autostart` creates the key on write.
+    const HRESULT_FILE_NOT_FOUND: i32 = 0x8007_0002_u32 as i32;
+
+    let key = match windows_registry::CURRENT_USER.open(RUN_KEY_PATH) {
+        Ok(key) => key,
+        Err(err) if err.code().0 == HRESULT_FILE_NOT_FOUND => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut services = Vec::new();
+    for (name, value) in key.values()? {
+        // Non-string values cannot be mihorod commands.
+        let Ok(command) = String::try_from(value) else {
+            continue;
+        };
+        let lowered = command.trim_end().to_lowercase();
+        if lowered.contains("mihorod.exe") && lowered.ends_with(" serve") {
+            services.push(name);
+        }
+    }
+    Ok(services)
+}
+
+/// Enforce single registration: the daemon definition is singular, so a
+/// second mihoro registration under a different service name would silently
+/// fight over it. Refuses to register while another name owns the daemon.
+pub fn ensure_single_registration(service_name: &str, registered: &[String]) -> Result<()> {
+    let foreign: Vec<&str> = registered
+        .iter()
+        .map(String::as_str)
+        .filter(|name| *name != service_name)
+        .collect();
+    if !foreign.is_empty() {
+        bail!(
+            "another mihoro registration exists ({}) - uninstall it first before registering `{service_name}`",
+            foreign.join(", ")
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Daemon definition (the rendered supervision definition)
+// ---------------------------------------------------------------------------
+
+/// The durable rendered supervision definition: what `mihorod` loads at
+/// startup, the Windows analog of a systemd unit or launchd plist. Written
+/// only by registration (`ensure_service` during `mihoro init`), from the
+/// same values Unix renders into the unit file. Paths are stored absolute.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonDefinition {
+    pub service_name: String,
+    pub mihomo_binary_path: String,
+    pub mihomo_config_root: String,
+}
+
+/// The fixed location of the daemon definition, derived from the daemon state
+/// root - the entire CLI↔daemon contract is this one file at this one path.
+pub fn definition_path() -> PathBuf {
+    DaemonLayout::default().state_root.join("daemon.toml")
+}
+
+/// Parse a definition from raw TOML. Unknown fields are ignored for forward
+/// tolerance; missing required fields error naturally.
+fn parse_definition(raw: &str) -> Result<DaemonDefinition> {
+    toml::from_str(raw).map_err(|err| {
+        anyhow!("outdated or corrupt daemon definition - run `mihoro init` to re-register ({err})")
+    })
+}
+
+/// Validate the rendered supervision inputs.
+fn validate_definition(definition: &DaemonDefinition) -> Result<()> {
+    if definition.mihomo_binary_path.is_empty() {
+        bail!("`mihomo_binary_path` is empty");
+    }
+    if !Path::new(&definition.mihomo_binary_path).is_file() {
+        bail!(
+            "mihomo binary not found at `{}`",
+            definition.mihomo_binary_path
+        );
+    }
+    if definition.mihomo_config_root.is_empty() {
+        bail!("`mihomo_config_root` is empty");
+    }
+    Ok(())
+}
+
+/// Load and validate the definition file at `path`.
+fn load_definition(path: &Path) -> Result<DaemonDefinition> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("failed to read the daemon definition at {}", path.display()))?;
+    let definition = parse_definition(&raw).map_err(|err| {
+        err.context(format!(
+            "outdated or corrupt daemon definition at {} - run `mihoro init` to re-register",
+            path.display()
+        ))
+    })?;
+    validate_definition(&definition).with_context(|| {
+        format!(
+            "outdated or corrupt daemon definition at {} - run `mihoro init` to re-register",
+            path.display()
+        )
+    })?;
+    Ok(definition)
+}
+
+/// Load the daemon definition the daemon supervises from.
+pub fn read_definition() -> Result<DaemonDefinition> {
+    read_definition_from(&definition_path())
+}
+
+fn read_definition_from(path: &Path) -> Result<DaemonDefinition> {
+    if !path.exists() {
+        bail!(
+            "no daemon definition at {} - run `mihoro init` first",
+            path.display()
+        );
+    }
+    load_definition(path)
+}
+
+/// Render the daemon definition, skipping the write when an existing file
+/// already parses to an equal definition - mirroring the Unix unit-file
+/// "unchanged → skip" behavior. Returns whether the file was (re)written.
+pub fn write_definition(definition: &DaemonDefinition) -> Result<bool> {
+    write_definition_to(&definition_path(), definition)
+}
+
+fn write_definition_to(path: &Path, definition: &DaemonDefinition) -> Result<bool> {
+    // A missing, unreadable, or unparseable file is (re)rendered; only a
+    // parseable, equal definition counts as unchanged.
+    if let Ok(raw) = fs::read_to_string(path)
+        && let Ok(existing) = parse_definition(&raw)
+        && existing == *definition
+    {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, toml::to_string_pretty(definition)?)?;
+    Ok(true)
+}
+
+/// Remove the daemon definition if present (uninstall).
+pub fn remove_definition() -> Result<()> {
+    let path = definition_path();
+    if path.exists() {
+        fs::remove_file(&path)?;
+    }
+    Ok(())
+}
+
+/// Verify a loaded definition supervises the requested service: the
+/// definition is singular, so a name mismatch means it was rendered from a
+/// different mihoro config than the one this invocation loaded.
+pub fn ensure_definition_matches(definition: &DaemonDefinition, service_name: &str) -> Result<()> {
+    if definition.service_name != service_name {
+        bail!(
+            "the daemon definition belongs to service `{}` - manage it with that config, or re-run `mihoro init` with this one to switch",
+            definition.service_name
+        );
+    }
+    Ok(())
+}
+
+/// Load the registered definition without validating its supervision
+/// inputs, for the ownership check during uninstall: cleanup must stay
+/// possible when the registered binary is already gone, and a definition
+/// that is missing or no longer parses cannot be attributed to any owner.
+pub fn try_read_definition() -> Option<DaemonDefinition> {
+    try_read_definition_from(&definition_path())
+}
+
+fn try_read_definition_from(path: &Path) -> Option<DaemonDefinition> {
+    let raw = fs::read_to_string(path).ok()?;
+    parse_definition(&raw).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -735,48 +931,53 @@ pub fn follow_log() -> Result<()> {
 // The daemon itself (`mihorod serve`)
 // ---------------------------------------------------------------------------
 
-/// Parse `mihorod` arguments into `(config_path, help_requested)`.
-fn parse_serve_args(args: impl Iterator<Item = String>) -> Result<(String, bool)> {
-    let mut config_path = String::from(DEFAULT_CONFIG_PATH);
+/// Parse `mihorod` arguments, returning whether help was requested.
+///
+/// The `serve` verb is optional and `--help`/`-h` print usage; there is
+/// nothing else. The entire CLI↔daemon contract is the definition file at a
+/// fixed path, so no argument may carry supervision inputs - without a
+/// definition the daemon must not guess.
+fn parse_serve_args(args: impl Iterator<Item = String>) -> Result<bool> {
     let mut help = false;
-    let mut args = args;
-    while let Some(arg) = args.next() {
+    for arg in args {
         match arg.as_str() {
             "serve" => {}
             "--help" | "-h" => help = true,
-            "--config" | "-c" => {
-                config_path = args
-                    .next()
-                    .ok_or_else(|| anyhow!("`--config` requires a value"))?;
-            }
-            other => bail!("unknown argument `{other}`; usage: mihorod serve [--config <path>]"),
+            other => bail!("unknown argument `{other}`; usage: mihorod serve"),
         }
     }
-    Ok((config_path, help))
+    Ok(help)
 }
 
 /// Entry point of the `mihorod` binary: parse arguments and run forever.
 pub fn serve_main() -> Result<()> {
-    let (config_path, help) = parse_serve_args(std::env::args().skip(1))?;
+    let help = match parse_serve_args(std::env::args().skip(1)) {
+        Ok(help) => help,
+        Err(err) => {
+            // Best effort only: a bad invocation fails at logon with no
+            // console attached, so leave a trace in the daemon log.
+            let layout = DaemonLayout::default();
+            let mut log = RotatingLog::new(layout.log_file, MAX_LOG_BYTES, NUMBER_OF_ROTATED_LOGS);
+            log.write_line(&format!("[mihorod] fatal: {err:#}"));
+            return Err(err);
+        }
+    };
     if help {
         // The daemon binary is GUI-subsystem: launched without a console,
         // stdout writes fail, so ignore errors instead of panicking.
-        let usage = format!(
-            "mihorod - mihoro's Windows daemon supervisor\n\n\
-             Usage: mihorod serve [--config <path>]\n\n\
-             Options:\n\
-               -c, --config <path>  Path of the mihoro config file (default: {DEFAULT_CONFIG_PATH})\n\
-               -h, --help           Print this help and exit\n"
-        );
+        let usage = "mihorod - mihoro's Windows daemon supervisor\n\n\
+                     Usage: mihorod serve\n\n\
+                     Options:\n\
+                       -h, --help  Print this help and exit\n";
         let _ = write!(io::stdout(), "{usage}");
         return Ok(());
     }
-    serve(&tilde(&config_path))
+    serve()
 }
 
 /// Run the supervision loop. Only returns on fatal setup errors; once mihomo
 /// supervision begins, the daemon runs until it is terminated.
-pub fn serve(config_path: &str) -> Result<()> {
+pub fn serve() -> Result<()> {
     let layout = DaemonLayout::default();
     if let Err(err) = fs::create_dir_all(&layout.log_dir) {
         bail!("failed to create daemon state directory: {err}");
@@ -788,14 +989,14 @@ pub fn serve(config_path: &str) -> Result<()> {
         NUMBER_OF_ROTATED_LOGS,
     )));
 
-    if let Err(err) = run_supervised(config_path, &layout, &log) {
+    if let Err(err) = run_supervised(&layout, &log) {
         log_line(&log, &format!("[mihorod] fatal: {err:#}"));
         return Err(err);
     }
     Ok(())
 }
 
-fn run_supervised(config_path: &str, layout: &DaemonLayout, log: &SharedLog) -> Result<()> {
+fn run_supervised(layout: &DaemonLayout, log: &SharedLog) -> Result<()> {
     let self_pid = std::process::id();
     // Single-instance guard: the named mutex makes start-and-publish atomic.
     // The handle binding must live for the daemon's lifetime (the loop below
@@ -811,32 +1012,13 @@ fn run_supervised(config_path: &str, layout: &DaemonLayout, log: &SharedLog) -> 
         }
     };
 
-    // Validate the configuration BEFORE publishing our PID: readiness (polled
-    // by `mihoro start`) must mean the daemon is actually about to supervise,
-    // not merely that a process spawned and is about to fail on a bad config.
-    let config = crate::config::Config::setup_from(config_path)
-        .with_context(|| format!("failed to read mihoro config from `{config_path}`"))?;
-    let mihomo_binary_path = tilde(&config.mihomo_binary_path).to_string();
-    let mihomo_config_root = tilde(&config.mihomo_config_root).to_string();
-    if config.mihomo_binary_path.is_empty() {
-        bail!("`mihomo_binary_path` is not set in `{config_path}`");
-    }
-    // Fail before publishing readiness: a missing or non-executable binary
-    // would otherwise make `mihoro start` report success while the daemon
-    // spins in a spawn-failure restart loop.
-    if !Path::new(&mihomo_binary_path).is_file() {
-        bail!(
-            "mihomo binary not found at `{mihomo_binary_path}`; run `mihoro init` or fix `mihomo_binary_path` in `{config_path}`"
-        );
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&mihomo_binary_path)?.permissions().mode();
-        if mode & 0o111 == 0 {
-            bail!("mihomo binary at `{mihomo_binary_path}` is not executable");
-        }
-    }
+    // Load the rendered definition BEFORE publishing our PID: readiness
+    // (polled by `mihoro start`) must mean the daemon is actually about to
+    // supervise, not merely that a process spawned and is about to fail on a
+    // missing binary. The definition is the daemon's only input.
+    let definition = read_definition()?;
+    let mihomo_binary_path = definition.mihomo_binary_path;
+    let mihomo_config_root = definition.mihomo_config_root;
 
     // Contain ourselves and all future children in a kill-on-close Job Object.
     // A failure here is fatal: without the job, terminating the daemon no
@@ -949,23 +1131,32 @@ mod tests {
     #[test]
     fn test_parse_serve_args_handles_help_flags() -> Result<()> {
         let args = || ["serve", "--help"].iter().map(|s| s.to_string());
-        let (_, help) = parse_serve_args(args())?;
-        assert!(help);
+        assert!(parse_serve_args(args())?);
 
-        let (_, help) = parse_serve_args(["-h"].iter().map(|s| s.to_string()))?;
-        assert!(help);
+        assert!(parse_serve_args(["-h"].iter().map(|s| s.to_string()))?);
 
-        let (config, help) = parse_serve_args(
-            ["serve", "--config", "custom.toml"]
-                .iter()
-                .map(|s| s.to_string()),
-        )?;
-        assert!(!help);
-        assert_eq!(config, "custom.toml");
-
-        // Unknown arguments are still rejected.
-        assert!(parse_serve_args(["--bogus"].iter().map(|s| s.to_string())).is_err());
+        // The `serve` verb is optional, and bare argv is fine.
+        assert!(!parse_serve_args(["serve"].iter().map(|s| s.to_string()))?);
+        assert!(!parse_serve_args(std::iter::empty::<String>())?);
         Ok(())
+    }
+
+    /// The parser accepts nothing beyond the `serve` verb and `--help`: the
+    /// entire CLI↔daemon contract is the definition file, so no argument may
+    /// carry supervision inputs.
+    #[test]
+    fn test_parse_serve_args_rejects_every_other_argument() {
+        for argv in [
+            vec!["serve", "--config", "mihoro.toml"],
+            vec!["serve", "--mihomo-binary", "mihomo.exe"],
+            vec!["--bogus"],
+        ] {
+            let err = parse_serve_args(argv.iter().map(|s| s.to_string())).unwrap_err();
+            assert!(
+                err.to_string().contains("unknown argument"),
+                "unexpected error: {err:#}"
+            );
+        }
     }
 
     #[test]
@@ -1157,12 +1348,9 @@ mod tests {
     }
 
     #[test]
-    fn test_autostart_command_quotes_paths() {
-        let command = autostart_command(Path::new("C:\\bin\\mihorod.exe"), "C:\\cfg\\mihoro.toml");
-        assert_eq!(
-            command,
-            "\"C:\\bin\\mihorod.exe\" serve --config \"C:\\cfg\\mihoro.toml\""
-        );
+    fn test_autostart_command_is_a_constant_trigger() {
+        let command = autostart_command(Path::new("C:\\Program Files\\mihoro\\mihorod.exe"));
+        assert_eq!(command, "\"C:\\Program Files\\mihoro\\mihorod.exe\" serve");
     }
 
     /// Removes the autostart entry when the test ends, success or panic, so a
@@ -1192,6 +1380,188 @@ mod tests {
 
         disable_autostart(&name)?;
         assert!(!autostart_enabled(&name));
+        Ok(())
+    }
+
+    /// A mihoro registration is recognized by its constant command shape: a
+    /// foreign command must never be mistaken for one, whatever its name.
+    #[test]
+    fn test_registered_mihorod_services_filters_by_command_shape() -> Result<()> {
+        let prefix = format!("mihoro-svc-{}", std::process::id());
+        let mihorod_name = format!("{prefix}-mihorod");
+        let foreign_name = format!("{prefix}-foreign");
+        let _ = disable_autostart(&mihorod_name);
+        let _ = disable_autostart(&foreign_name);
+        let _guard = AutostartGuard(&mihorod_name);
+        let _foreign_guard = AutostartGuard(&foreign_name);
+
+        enable_autostart(
+            &mihorod_name,
+            &autostart_command(Path::new("C:\\bin\\mihorod.exe")),
+        )?;
+        enable_autostart(&foreign_name, "\"C:\\other.exe\" foo")?;
+
+        // Other tests (and any real installation) may register mihorod-shaped
+        // entries too; scope the assertion to this test's throwaway names.
+        let mine: Vec<String> = registered_mihorod_services()?
+            .into_iter()
+            .filter(|name| name.starts_with(&prefix))
+            .collect();
+        // The guard still borrows the name, so clone for the comparison.
+        assert_eq!(mine, vec![mihorod_name.clone()]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_ensure_single_registration_rejects_foreign_names() {
+        assert!(ensure_single_registration("mihomo", &[]).is_ok());
+        assert!(ensure_single_registration("mihomo", &[String::from("mihomo")]).is_ok());
+
+        let err = ensure_single_registration("mihomo", &[String::from("other")]).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("another mihoro registration exists"));
+        assert!(message.contains("uninstall it first"));
+        assert!(message.contains("`mihomo`"));
+
+        let err = ensure_single_registration("mihomo", &[String::from("a"), String::from("b")])
+            .unwrap_err();
+        assert!(err.to_string().contains("a, b"));
+    }
+
+    #[test]
+    fn test_ensure_definition_matches_name_guard() {
+        let definition = DaemonDefinition {
+            service_name: String::from("mihomo"),
+            mihomo_binary_path: String::from("C:\\bin\\mihomo.exe"),
+            mihomo_config_root: String::from("C:\\cfg\\mihomo"),
+        };
+        assert!(ensure_definition_matches(&definition, "mihomo").is_ok());
+
+        let err = ensure_definition_matches(&definition, "mihomo-alt").unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("belongs to service `mihomo`"));
+        assert!(message.contains("manage it with that config"));
+        assert!(message.contains("re-run `mihoro init`"));
+    }
+
+    /// Definition rendering round-trips through a temporary state directory,
+    /// and an equal definition is a skipped (idempotent) write.
+    #[test]
+    fn test_definition_roundtrip_and_idempotent_write() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mihoro-def-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("daemon.toml");
+        // The loaded definition must validate, so the binary path needs a
+        // real file.
+        let binary = dir.join("mihomo.exe");
+        fs::write(&binary, b"mihomo binary placeholder")?;
+
+        let definition = DaemonDefinition {
+            service_name: String::from("mihomo"),
+            mihomo_binary_path: binary.to_string_lossy().to_string(),
+            mihomo_config_root: dir.join("config").to_string_lossy().to_string(),
+        };
+
+        assert!(write_definition_to(&path, &definition)?);
+        assert_eq!(read_definition_from(&path)?, definition);
+
+        // An equal definition is a skipped write; changed content renders again.
+        assert!(!write_definition_to(&path, &definition)?);
+        let changed = DaemonDefinition {
+            mihomo_config_root: dir.join("other").to_string_lossy().to_string(),
+            ..definition
+        };
+        assert!(write_definition_to(&path, &changed)?);
+        assert_eq!(read_definition_from(&path)?, changed);
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_read_definition_errors() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mihoro-def-err-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+
+        // Missing file.
+        let err = read_definition_from(&dir.join("missing.toml")).unwrap_err();
+        assert!(err.to_string().contains("run `mihoro init` first"));
+
+        // Corrupt TOML.
+        let corrupt = dir.join("corrupt.toml");
+        fs::write(&corrupt, "not = [valid")?;
+        let err = read_definition_from(&corrupt).unwrap_err();
+        assert!(err.to_string().contains("outdated or corrupt"));
+
+        // Validation: an empty binary path.
+        let empty_binary = dir.join("empty-binary.toml");
+        fs::write(
+            &empty_binary,
+            "service_name = \"mihomo\"\nmihomo_binary_path = \"\"\nmihomo_config_root = \"C:\\cfg\"\n",
+        )?;
+        let err = read_definition_from(&empty_binary).unwrap_err();
+        assert!(err.to_string().contains("outdated or corrupt"));
+
+        // Validation: the binary does not exist.
+        let missing_binary = dir.join("missing-binary.toml");
+        fs::write(
+            &missing_binary,
+            format!(
+                "service_name = \"mihomo\"\nmihomo_binary_path = \"{}\"\nmihomo_config_root = \"C:\\cfg\"\n",
+                dir.join("no-such-binary.exe").display()
+            ),
+        )?;
+        let err = read_definition_from(&missing_binary).unwrap_err();
+        assert!(err.to_string().contains("outdated or corrupt"));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_missing_registry_key_is_file_not_found() {
+        // Opening a key that does not exist fails with
+        // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) - the exact case
+        // `registered_mihorod_services` treats as "no registrations".
+        let missing = format!(
+            r"Software\Microsoft\Windows\CurrentVersion\Run\mihoro-missing-{}",
+            std::process::id()
+        );
+        let err = windows_registry::CURRENT_USER.open(missing).unwrap_err();
+        assert_eq!(err.code().0, 0x8007_0002_u32 as i32);
+    }
+
+    /// The lenient ownership read never validates supervision inputs and
+    /// maps a missing or unparseable definition to `None` - uninstall
+    /// cleanup must stay possible even when the registered binary is gone.
+    #[test]
+    fn test_try_read_definition_is_lenient() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mihoro-def-try-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("daemon.toml");
+
+        // Missing file: nothing to attribute.
+        assert!(try_read_definition_from(&path).is_none());
+
+        // Corrupt TOML: unparseable, nothing to attribute.
+        fs::write(&path, "not = [valid")?;
+        assert!(try_read_definition_from(&path).is_none());
+
+        // A parseable definition is returned as-is, without validation - the
+        // binary path here does not exist and that must not matter. TOML
+        // literal strings keep the Windows backslash paths verbatim.
+        fs::write(
+            &path,
+            "service_name = \"mihomo\"\nmihomo_binary_path = 'C:\\nowhere\\mihomo.exe'\nmihomo_config_root = 'C:\\cfg'\n",
+        )?;
+        let definition = try_read_definition_from(&path).expect("parses");
+        assert_eq!(definition.service_name, "mihomo");
+        assert_eq!(definition.mihomo_binary_path, "C:\\nowhere\\mihomo.exe");
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }

@@ -21,9 +21,18 @@ when told to. No OS supervisor is involved — mihorod is the supervisor. This i
 the Windows mechanism.
 _Avoid_: service, server, agent
 
+**Daemon Definition**:
+The rendered snapshot in the daemon state directory (`daemon.toml`) that
+`mihorod` loads at startup: the service name, mihomo binary path, and config
+root it supervises. It is the Windows analog of the unit file/plist; written
+by `mihoro init`, changes to mihoro.toml take effect only after re-running it.
+_Avoid_: daemon config (it is rendered, not edited), state file
+
 **Autostart Entry**:
 A per-user, unelevated OS registration that launches the daemon at user logon.
-It is the daemon-world analog of enabling a service on Unix.
+It is the daemon-world analog of enabling a service on Unix. It is a constant
+trigger (`mihorod serve`); the supervision parameters live in the Daemon
+Definition, not in the entry.
 _Avoid_: service registration, startup item, scheduled task (naming a specific
 mechanism before one is chosen)
 
