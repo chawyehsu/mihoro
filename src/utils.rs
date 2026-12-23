@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use colored::Colorize;
 use flate2::read::GzDecoder;
@@ -236,67 +236,106 @@ pub fn delete_file(path: &str, prefix: impl std::fmt::Display) -> Result<()> {
     Ok(())
 }
 
-pub fn extract_gzip(from_path: &Path, to_path: &str, prefix: impl std::fmt::Display) -> Result<()> {
-    // Create parent directory for extraction dest if not exists
-    create_parent_dir(Path::new(to_path))?;
-
-    // Extract gzip file
-    let mut archive = GzDecoder::new(File::open(from_path)?);
-    let mut file = File::create(to_path)?;
-    io::copy(&mut archive, &mut file)?;
-    // fs::remove_file(gzip_path)?;
-    println!("{} Extracted to {}", prefix, to_path.underline().yellow());
-    Ok(())
-}
-
-/// Extract a single-file zip archive to `to_path`.
+/// Extract (gunzip) a gzip file into `dest_dir`.
 ///
-/// mihomo ships Windows release artifacts as zip archives containing the raw
-/// executable; the first non-directory entry is extracted.
-pub fn extract_zip(from_path: &Path, to_path: &str, prefix: impl std::fmt::Display) -> Result<()> {
-    create_parent_dir(Path::new(to_path))?;
+/// The decompressed content is written as `dest_dir/<file stem>`, e.g.
+/// `mihomo-linux-amd64.gz` extracts to `mihomo-linux-amd64`.
+pub fn extract_gzip(
+    from_path: &Path,
+    dest_dir: &Path,
+    prefix: impl std::fmt::Display,
+) -> Result<()> {
+    fs::create_dir_all(dest_dir)?;
 
-    let file = File::open(from_path)
-        .with_context(|| format!("failed to open zip archive '{}'", from_path.display()))?;
-    let mut archive = zip::ZipArchive::new(file)?;
+    let file_name = from_path
+        .file_stem()
+        .map(|name| name.to_string_lossy().to_string())
+        .context("failed to determine the extracted file name")?;
+    let to_path = dest_dir.join(file_name);
 
-    let index = (0..archive.len())
-        .find(|&i| {
-            archive
-                .by_index(i)
-                .map(|entry| !entry.is_dir())
-                .unwrap_or(false)
-        })
-        .ok_or_else(|| anyhow::anyhow!("zip archive contains no files"))?;
-
-    let entry_name = archive.by_index(index)?.name()?.to_string();
-    let mut entry = archive.by_index(index)?;
-    let mut file = File::create(to_path)?;
-    io::copy(&mut entry, &mut file)?;
+    let mut archive = GzDecoder::new(File::open(from_path)?);
+    let mut file = File::create(&to_path)?;
+    io::copy(&mut archive, &mut file)?;
 
     println!(
-        "{} Extracted {} to {}",
+        "{} Extracted to {}",
         prefix,
-        entry_name,
-        to_path.underline().yellow()
+        to_path.display().to_string().underline().yellow()
     );
     Ok(())
 }
 
-/// Extract the downloaded mihomo release artifact into place.
-///
-/// Dispatches on the target OS: Windows artifacts are zips, everything else is
-/// a gzip of the raw binary.
-pub fn extract_binary(
+/// Extract all entries of a zip archive into `dest_dir`.
+pub fn extract_zip(
     from_path: &Path,
-    to_path: &str,
+    dest_dir: &Path,
     prefix: impl std::fmt::Display,
 ) -> Result<()> {
+    fs::create_dir_all(dest_dir)?;
+
+    let file = File::open(from_path)
+        .with_context(|| format!("failed to open zip archive '{}'", from_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    archive
+        .extract(dest_dir)
+        .with_context(|| format!("failed to extract zip archive '{}'", from_path.display()))?;
+
+    println!(
+        "{} Extracted archive to {}",
+        prefix,
+        dest_dir.display().to_string().underline().yellow()
+    );
+    Ok(())
+}
+
+/// Copy the mihomo binary from the downloaded release artifact into place.
+///
+/// Dispatches on the target OS: Windows artifacts are zips, everything else is
+/// a gzip of the raw binary. The archive is extracted whole into a temporary
+/// directory and the mihomo binary (the extracted file named with a `mihomo`
+/// prefix) is copied to `to_path`.
+pub fn copy_mihomo(from_path: &Path, to_path: &str, prefix: impl std::fmt::Display) -> Result<()> {
+    let temp_dir = tempfile::tempdir()?;
     if std::env::consts::OS == "windows" {
-        extract_zip(from_path, to_path, prefix)
+        extract_zip(from_path, temp_dir.path(), &prefix)?;
     } else {
-        extract_gzip(from_path, to_path, prefix)
+        extract_gzip(from_path, temp_dir.path(), &prefix)?;
     }
+    let binary = match fs::read_dir(temp_dir.path())?.next() {
+        Some(Ok(entry)) if entry.path().is_file() => {
+            entry.path()
+        },
+        _ => bail!("no mihomo binary found in the extracted archive"),
+    };
+    create_parent_dir(Path::new(to_path))?;
+    fs::copy(&binary, Path::new(to_path))
+        .with_context(|| format!("failed to copy '{}' to '{}'", binary.display(), to_path))?;
+    println!("{} Extracted to {}", prefix, to_path.underline().yellow());
+    Ok(())
+}
+
+/// Extract all entries of a tar.gz archive into `dest_dir`.
+pub fn extract_tar_gz(
+    from_path: &Path,
+    dest_dir: &Path,
+    prefix: impl std::fmt::Display,
+) -> Result<()> {
+    fs::create_dir_all(dest_dir)?;
+
+    let file = File::open(from_path)
+        .with_context(|| format!("failed to open archive '{}'", from_path.display()))?;
+    let decoder = GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    archive
+        .unpack(dest_dir)
+        .with_context(|| format!("failed to extract archive '{}'", from_path.display()))?;
+
+    println!(
+        "{} Extracted archive to {}",
+        prefix,
+        dest_dir.display().to_string().underline().yellow()
+    );
+    Ok(())
 }
 
 /// Try and decode a base64 encoded file in place.
@@ -389,7 +428,7 @@ mod tests {
     fn test_extract_gzip() -> Result<()> {
         let dir = tempdir()?;
         let gzip_path = dir.path().join("test.gz");
-        let output_path = dir.path().join("output.txt");
+        let out_dir = dir.path().join("out");
 
         // Create a simple gzip file
         use flate2::Compression;
@@ -401,21 +440,22 @@ mod tests {
         encoder.write_all(b"test content")?;
         encoder.finish()?;
 
-        extract_gzip(&gzip_path, output_path.to_str().unwrap(), "prefix")?;
+        extract_gzip(&gzip_path, &out_dir, "prefix")?;
 
-        let content = fs::read_to_string(&output_path)?;
+        // The content is extracted under the archive's file stem.
+        let content = fs::read_to_string(out_dir.join("test"))?;
         assert_eq!(content, "test content");
 
         Ok(())
     }
 
     #[test]
-    fn test_extract_zip_extracts_first_file_entry() -> Result<()> {
+    fn test_extract_zip_extracts_all_entries() -> Result<()> {
         let dir = tempdir()?;
         let zip_path = dir.path().join("test.zip");
-        let output_path = dir.path().join("output.bin");
+        let out_dir = dir.path().join("out");
 
-        // Create a simple single-file zip archive
+        // Create a multi-file zip archive
         use std::io::Write;
         use zip::write::SimpleFileOptions;
 
@@ -425,9 +465,9 @@ mod tests {
         writer.write_all(b"test content")?;
         writer.finish()?;
 
-        extract_zip(&zip_path, output_path.to_str().unwrap(), "prefix")?;
+        extract_zip(&zip_path, &out_dir, "prefix")?;
 
-        let content = fs::read(&output_path)?;
+        let content = fs::read(out_dir.join("mihomo.exe"))?;
         assert_eq!(content, b"test content");
 
         Ok(())
