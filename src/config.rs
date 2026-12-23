@@ -50,13 +50,17 @@ pub struct Config {
 // Serde defaults for Config
 impl Default for Config {
     fn default() -> Self {
+        #[cfg(windows)]
+        let default_binary_path = "~/.local/bin/mihomo.exe";
+        #[cfg(not(windows))]
+        let default_binary_path = "~/.local/bin/mihomo";
         Config {
             ui: default_ui(),
             remote_mihomo_binary_url: None,
             mihomo_channel: MihomoChannel::default(),
             mihomo_arch: None,
             remote_config_url: String::from(""),
-            mihomo_binary_path: String::from("~/.local/bin/mihomo"),
+            mihomo_binary_path: String::from(default_binary_path),
             mihomo_config_root: String::from("~/.config/mihomo"),
             service_manager: Some(String::from("auto")),
             service_name: String::from("mihomo"),

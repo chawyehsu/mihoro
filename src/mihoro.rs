@@ -542,10 +542,19 @@ impl Mihoro {
             self.prefix.yellow()
         );
 
-        let remove_cmd = format!(
-            "rm -R {} {}",
-            self.mihomo_target_binary_path, self.mihomo_target_config_root
-        );
+        let remove_cmd = if cfg!(windows) {
+            // `Remove-Item` binds multiple paths via a comma-separated array;
+            // quote the paths so spaces do not split them.
+            format!(
+                "Remove-Item -Recurse -LiteralPath '{}', '{}'",
+                self.mihomo_target_binary_path, self.mihomo_target_config_root
+            )
+        } else {
+            format!(
+                "rm -R '{}' '{}'",
+                self.mihomo_target_binary_path, self.mihomo_target_config_root
+            )
+        };
         println!("{} `{}`", "->".dimmed(), remove_cmd.underline().bold());
         Ok(())
     }
