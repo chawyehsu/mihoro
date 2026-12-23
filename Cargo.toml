@@ -45,6 +45,8 @@ tar = "0.4"
 dialoguer = { version = "0.12", default-features = false }
 self_update = { version = "1.4", features = ["async"], optional = true }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+self-replace = "1.5.1"
+semver = "1.0.28"
 
 [target."cfg(windows)".dependencies]
 windows-registry = "0.101.0"

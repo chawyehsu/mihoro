@@ -336,6 +336,22 @@ pub fn extract_tar_gz(
     Ok(())
 }
 
+/// Extract all entries of the mihoro release archive into `dest_dir`.
+///
+/// Windows release assets are zips; assets for every other platform are
+/// tar.gz archives. Callers copy the files they need out of `dest_dir`.
+pub fn extract_release_archive(
+    from_path: &Path,
+    dest_dir: &Path,
+    prefix: impl std::fmt::Display,
+) -> Result<()> {
+    if std::env::consts::OS == "windows" {
+        extract_zip(from_path, dest_dir, prefix)
+    } else {
+        extract_tar_gz(from_path, dest_dir, prefix)
+    }
+}
+
 /// Try and decode a base64 encoded file in place.
 ///
 /// Decodes the base64 encoded content of a file in place and writes the decoded content back to the
