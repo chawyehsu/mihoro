@@ -29,6 +29,8 @@ pub enum Commands {
         /// arm64, armv5, armv6, armv7, loong64-abi1/abi2, mips-hardfloat,
         /// mips-softfloat, mips64, mips64le, mipsle-hardfloat, mipsle-softfloat,
         /// ppc64le, riscv64, s390x
+        /// Supported options on Windows: 386, amd64, amd64-compatible,
+        /// amd64-v1/v2/v3 (with -go120..-go125 variants), arm64
         #[arg(long)]
         arch: Option<String>,
     },
@@ -72,6 +74,8 @@ pub enum Commands {
         /// arm64, armv5, armv6, armv7, loong64-abi1/abi2, mips-hardfloat,
         /// mips-softfloat, mips64, mips64le, mipsle-hardfloat, mipsle-softfloat,
         /// ppc64le, riscv64, s390x
+        /// Supported options on Windows: 386, amd64, amd64-compatible,
+        /// amd64-v1/v2/v3 (with -go120..-go125 variants), arm64
         #[arg(long)]
         arch: Option<String>,
     },
