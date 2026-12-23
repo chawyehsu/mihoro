@@ -299,7 +299,7 @@ pub async fn run(config_path: &str, client: &Client, opts: InitOptions) -> Resul
     let config = bootstrap_config(config_path, opts.yes)?;
     validate_config(&config)?;
 
-    let mihoro = Mihoro::from_config(config.clone());
+    let mihoro = Mihoro::from_config(config.clone(), config_path);
 
     println!("{} initializing", "mihoro:".cyan().bold());
 
