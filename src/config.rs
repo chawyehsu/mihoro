@@ -7,6 +7,10 @@ use anyhow::{Result, bail};
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
 
+/// Default location of the mihoro config file, used by `mihorod` when started
+/// without an explicit `--config` and as the fallback daemon config path.
+pub const DEFAULT_CONFIG_PATH: &str = "~/.config/mihoro.toml";
+
 /// Mihomo release channel for automatic binary fetching.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 pub enum MihomoChannel {
