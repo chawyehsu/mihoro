@@ -142,6 +142,8 @@ async fn cli() -> Result<()> {
             ui,
         }) => {
             println!("{} update initiated", "mihoro:".cyan().bold());
+            let service_identifier = mihoro.service_identifier()?;
+            let restart_description = format!("restarting {service_identifier}");
             let mut report = StageReport::new();
 
             if *all {
@@ -167,7 +169,7 @@ async fn cli() -> Result<()> {
                     .await;
                 if !report.has_failures() {
                     report
-                        .run("service restart", Some("restarting mihomo.service"), || {
+                        .run("service restart", Some(&restart_description), || {
                             mihoro.restart_service()
                         })
                         .await;
@@ -185,7 +187,7 @@ async fn cli() -> Result<()> {
                     .await;
                 if !report.has_failures() && report.has_installed("core") {
                     report
-                        .run("service restart", Some("restarting mihomo.service"), || {
+                        .run("service restart", Some(&restart_description), || {
                             mihoro.restart_service()
                         })
                         .await;
@@ -220,7 +222,7 @@ async fn cli() -> Result<()> {
                     .await;
                 if !report.has_failures() {
                     report
-                        .run("service restart", Some("restarting mihomo.service"), || {
+                        .run("service restart", Some(&restart_description), || {
                             mihoro.restart_service()
                         })
                         .await;
@@ -241,49 +243,45 @@ async fn cli() -> Result<()> {
         Some(Commands::Uninstall) => mihoro.uninstall()?,
         Some(Commands::Proxy { proxy }) => mihoro.proxy_commands(proxy)?,
 
-        Some(Commands::Start) => mihoro
-            .service_manager()?
-            .start(&mihoro.mihomo_service_name)
-            .map(|_| {
+        Some(Commands::Start) => {
+            let service_manager = mihoro.service_manager()?;
+            service_manager.start().map(|_| {
                 println!(
                     "{} Started {}",
                     mihoro.prefix.green(),
-                    mihoro.mihomo_service_name
+                    service_manager.service_identifier()
                 );
-            })?,
-
-        Some(Commands::Status) => {
-            mihoro
-                .service_manager()?
-                .status(&mihoro.mihomo_service_name)?;
+            })?
         }
 
-        Some(Commands::Stop) => mihoro
-            .service_manager()?
-            .stop(&mihoro.mihomo_service_name)
-            .map(|_| {
+        Some(Commands::Status) => {
+            mihoro.service_manager()?.status()?;
+        }
+
+        Some(Commands::Stop) => {
+            let service_manager = mihoro.service_manager()?;
+            service_manager.stop().map(|_| {
                 println!(
                     "{} Stopped {}",
                     mihoro.prefix.green(),
-                    mihoro.mihomo_service_name
+                    service_manager.service_identifier()
                 );
-            })?,
+            })?
+        }
 
-        Some(Commands::Restart) => mihoro
-            .service_manager()?
-            .restart(&mihoro.mihomo_service_name)
-            .map(|_| {
+        Some(Commands::Restart) => {
+            let service_manager = mihoro.service_manager()?;
+            service_manager.restart().map(|_| {
                 println!(
                     "{} Restarted {}",
                     mihoro.prefix.green(),
-                    mihoro.mihomo_service_name
+                    service_manager.service_identifier()
                 );
-            })?,
+            })?
+        }
 
         Some(Commands::Log) => {
-            mihoro
-                .service_manager()?
-                .logs(&mihoro.mihomo_service_name)?;
+            mihoro.service_manager()?.logs()?;
         }
 
         Some(Commands::Completions { shell }) => match shell {
