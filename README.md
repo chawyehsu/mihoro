@@ -74,7 +74,6 @@ mihomo_channel = "stable"
 mihomo_binary_path = "~/.local/bin/mihomo"
 mihomo_config_root = "~/.config/mihomo"
 service_manager = "auto"
-service_name = "mihomo"
 # service_root = "" # optional; Linux default: ~/.config/systemd/user, macOS default: ~/Library/LaunchAgents
 user_systemd_root = "~/.config/systemd/user"
 mihoro_user_agent = "mihoro"

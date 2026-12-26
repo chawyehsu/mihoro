@@ -10,6 +10,23 @@ use crate::config::Config;
 
 use self::systemd::Systemctl;
 
+/// Platform-neutral name of the managed service.
+///
+/// Development builds and tests use a distinct `mihomo-test` service so they
+/// never touch a production `mihomo` registration.
+#[cfg(any(test, debug_assertions))]
+pub const SERVICE_NAME: &str = "mihomo-test";
+/// Platform-neutral name of the managed service.
+#[cfg(not(any(test, debug_assertions)))]
+pub const SERVICE_NAME: &str = "mihomo";
+
+/// systemd unit identifier of the managed service.
+#[cfg(any(test, debug_assertions))]
+pub const SYSTEMD_SERVICE_UNIT: &str = "mihomo-test.service";
+/// systemd unit identifier of the managed service.
+#[cfg(not(any(test, debug_assertions)))]
+pub const SYSTEMD_SERVICE_UNIT: &str = "mihomo.service";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceManagerKind {
     Auto,
@@ -47,32 +64,41 @@ impl ServiceManager {
         Ok(Self { selected })
     }
 
-    pub fn enable(&self, service: &str) -> Result<ExitStatus> {
+    /// Platform-native identifier for the managed service.
+    pub fn service_identifier(&self) -> &'static str {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().enable(service).execute(),
-            SelectedServiceManager::Launchd => launchd::enable(service),
+            SelectedServiceManager::Systemd => SYSTEMD_SERVICE_UNIT,
+            SelectedServiceManager::Launchd => SERVICE_NAME,
+            SelectedServiceManager::Daemon => SERVICE_NAME,
+        }
+    }
+
+    pub fn enable(&self) -> Result<ExitStatus> {
+        match self.selected {
+            SelectedServiceManager::Systemd => Systemctl::new().enable().execute(),
+            SelectedServiceManager::Launchd => launchd::enable(),
             #[cfg(windows)]
-            SelectedServiceManager::Daemon => daemon_ops::enable(service),
+            SelectedServiceManager::Daemon => daemon_ops::enable(),
             #[cfg(not(windows))]
             SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
-    pub fn start(&self, service: &str) -> Result<ExitStatus> {
+    pub fn start(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().start(service).execute(),
-            SelectedServiceManager::Launchd => launchd::start(service),
+            SelectedServiceManager::Systemd => Systemctl::new().start().execute(),
+            SelectedServiceManager::Launchd => launchd::start(),
             #[cfg(windows)]
-            SelectedServiceManager::Daemon => daemon_ops::start(service),
+            SelectedServiceManager::Daemon => daemon_ops::start(),
             #[cfg(not(windows))]
             SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
-    pub fn stop(&self, service: &str) -> Result<ExitStatus> {
+    pub fn stop(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().stop(service).execute(),
-            SelectedServiceManager::Launchd => launchd::stop(service),
+            SelectedServiceManager::Systemd => Systemctl::new().stop().execute(),
+            SelectedServiceManager::Launchd => launchd::stop(),
             #[cfg(windows)]
             SelectedServiceManager::Daemon => daemon_ops::stop(),
             #[cfg(not(windows))]
@@ -80,21 +106,21 @@ impl ServiceManager {
         }
     }
 
-    pub fn restart(&self, service: &str) -> Result<ExitStatus> {
+    pub fn restart(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().restart(service).execute(),
-            SelectedServiceManager::Launchd => launchd::restart(service),
+            SelectedServiceManager::Systemd => Systemctl::new().restart().execute(),
+            SelectedServiceManager::Launchd => launchd::restart(),
             #[cfg(windows)]
-            SelectedServiceManager::Daemon => daemon_ops::restart(service),
+            SelectedServiceManager::Daemon => daemon_ops::restart(),
             #[cfg(not(windows))]
             SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
-    pub fn status(&self, service: &str) -> Result<ExitStatus> {
+    pub fn status(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().status(service).execute(),
-            SelectedServiceManager::Launchd => launchd::status(service),
+            SelectedServiceManager::Systemd => Systemctl::new().status().execute(),
+            SelectedServiceManager::Launchd => launchd::status(),
             #[cfg(windows)]
             SelectedServiceManager::Daemon => daemon_ops::status(),
             #[cfg(not(windows))]
@@ -102,21 +128,21 @@ impl ServiceManager {
         }
     }
 
-    pub fn disable(&self, service: &str) -> Result<ExitStatus> {
+    pub fn disable(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().disable(service).execute(),
-            SelectedServiceManager::Launchd => launchd::disable(service),
+            SelectedServiceManager::Systemd => Systemctl::new().disable().execute(),
+            SelectedServiceManager::Launchd => launchd::disable(),
             #[cfg(windows)]
-            SelectedServiceManager::Daemon => daemon_ops::disable(service),
+            SelectedServiceManager::Daemon => daemon_ops::disable(),
             #[cfg(not(windows))]
             SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
     }
 
-    pub fn is_active(&self, service: &str) -> bool {
+    pub fn is_active(&self) -> bool {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().is_active(service),
-            SelectedServiceManager::Launchd => launchd::is_active(service),
+            SelectedServiceManager::Systemd => Systemctl::new().is_active(),
+            SelectedServiceManager::Launchd => launchd::is_active(),
             #[cfg(windows)]
             SelectedServiceManager::Daemon => daemon_ops::is_active(),
             #[cfg(not(windows))]
@@ -124,12 +150,12 @@ impl ServiceManager {
         }
     }
 
-    pub fn is_enabled(&self, service: &str) -> bool {
+    pub fn is_enabled(&self) -> bool {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().is_enabled(service),
-            SelectedServiceManager::Launchd => launchd::is_loaded(service),
+            SelectedServiceManager::Systemd => Systemctl::new().is_enabled(),
+            SelectedServiceManager::Launchd => launchd::is_loaded(),
             #[cfg(windows)]
-            SelectedServiceManager::Daemon => daemon_ops::is_enabled(service),
+            SelectedServiceManager::Daemon => daemon_ops::is_enabled(),
             #[cfg(not(windows))]
             SelectedServiceManager::Daemon => unreachable!("daemon backend is windows-only"),
         }
@@ -157,10 +183,10 @@ impl ServiceManager {
         }
     }
 
-    pub fn logs(&self, service: &str) -> Result<ExitStatus> {
+    pub fn logs(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => systemd::journalctl_logs(service),
-            SelectedServiceManager::Launchd => launchd::logs(service),
+            SelectedServiceManager::Systemd => systemd::journalctl_logs(),
+            SelectedServiceManager::Launchd => launchd::logs(),
             #[cfg(windows)]
             SelectedServiceManager::Daemon => daemon_ops::logs(),
             #[cfg(not(windows))]
@@ -179,6 +205,7 @@ mod daemon_ops {
 
     use anyhow::{Result, bail};
 
+    use super::SERVICE_NAME;
     use crate::daemon;
 
     fn ok_status() -> Result<ExitStatus> {
@@ -188,9 +215,9 @@ mod daemon_ops {
     /// Verify-only: the Run-key entry and the daemon definition are written
     /// by registration (`mihoro init`), so enabling here only checks the
     /// entry exists - Unix parity, where enabling a nonexistent unit fails.
-    pub fn enable(service: &str) -> Result<ExitStatus> {
-        if !daemon::autostart_enabled(service) {
-            bail!("`{service}` is not registered - run `mihoro init` first");
+    pub fn enable() -> Result<ExitStatus> {
+        if !daemon::autostart_enabled() {
+            bail!("`{SERVICE_NAME}` is not registered - run `mihoro init` first");
         }
         ok_status()
     }
@@ -198,16 +225,16 @@ mod daemon_ops {
     /// The checks every daemon-control verb must pass before touching the
     /// running daemon: the Run-key entry exists, the rendered definition
     /// loads, and the definition belongs to the requested service.
-    fn ensure_registered_for(service: &str) -> Result<()> {
-        if !daemon::autostart_enabled(service) {
-            bail!("`{service}` is not registered - run `mihoro init` first");
+    fn ensure_registered_for() -> Result<()> {
+        if !daemon::autostart_enabled() {
+            bail!("`{SERVICE_NAME}` is not registered - run `mihoro init` first");
         }
         let definition = daemon::read_definition()?;
-        daemon::ensure_definition_matches(&definition, service)
+        daemon::ensure_definition_matches(&definition)
     }
 
-    pub fn start(service: &str) -> Result<ExitStatus> {
-        ensure_registered_for(service)?;
+    pub fn start() -> Result<ExitStatus> {
+        ensure_registered_for()?;
         if daemon::is_running() {
             // Idempotent, like `systemctl --user start` on an active unit:
             // the daemon supervises whatever its definition says.
@@ -222,17 +249,17 @@ mod daemon_ops {
         ok_status()
     }
 
-    pub fn restart(service: &str) -> Result<ExitStatus> {
+    pub fn restart() -> Result<ExitStatus> {
         // Check BEFORE stopping: a typo'd or unregistered name, or a
         // definition belonging to another service, must never kill the
         // running daemon.
-        ensure_registered_for(service)?;
+        ensure_registered_for()?;
         daemon::restart(&daemon::mihorod_path()?)?;
         ok_status()
     }
 
-    pub fn disable(service: &str) -> Result<ExitStatus> {
-        daemon::disable_autostart(service)?;
+    pub fn disable() -> Result<ExitStatus> {
+        daemon::disable_autostart()?;
         ok_status()
     }
 
@@ -249,8 +276,8 @@ mod daemon_ops {
         daemon::is_running()
     }
 
-    pub fn is_enabled(service: &str) -> bool {
-        daemon::autostart_enabled(service)
+    pub fn is_enabled() -> bool {
+        daemon::autostart_enabled()
     }
 
     pub fn noop() -> Result<ExitStatus> {
@@ -296,32 +323,23 @@ fn select_service_manager(kind: ServiceManagerKind, os: &str) -> Result<Selected
 /// Renders the service definition content for the given parameters: the
 /// systemd unit on Linux, the launchd plist on macOS, and the daemon
 /// definition TOML on Windows.
-pub fn render_service_definition(
-    service_name: &str,
-    binary_path: &str,
-    config_root: &str,
-) -> String {
+pub fn render_service_definition(binary_path: &str, config_root: &str) -> String {
     match std::env::consts::OS {
-        "macos" => launchd::build_plist(service_name, binary_path, config_root),
+        "macos" => launchd::build_plist(binary_path, config_root),
         #[cfg(windows)]
-        "windows" => crate::daemon::render_definition(service_name, binary_path, config_root),
+        "windows" => crate::daemon::render_definition(binary_path, config_root),
         _ => systemd::render_service_string(binary_path, config_root),
     }
 }
 
-pub fn resolve_service_path(config: &Config, service_name: &str) -> String {
+pub fn resolve_service_path(config: &Config) -> String {
     match std::env::consts::OS {
         "macos" => {
             let root = config
                 .service_root
                 .clone()
                 .unwrap_or_else(|| String::from("~/Library/LaunchAgents"));
-            tilde(&format!(
-                "{}/{}.plist",
-                root,
-                launchd::service_stem(service_name)
-            ))
-            .to_string()
+            tilde(&format!("{}/{}.plist", root, SERVICE_NAME)).to_string()
         }
         // The rendered daemon definition in the daemon state directory is the
         // Windows service definition file; the autostart trigger lives in the
@@ -335,7 +353,12 @@ pub fn resolve_service_path(config: &Config, service_name: &str) -> String {
                 .service_root
                 .clone()
                 .unwrap_or_else(|| config.user_systemd_root.clone());
-            tilde(&format!("{}/{}", root, service_name)).to_string()
+            let service_file = if cfg!(windows) {
+                SERVICE_NAME
+            } else {
+                SYSTEMD_SERVICE_UNIT
+            };
+            tilde(&format!("{}/{}", root, service_file)).to_string()
         }
     }
 }
@@ -359,6 +382,13 @@ mod tests {
             ServiceManagerKind::Launchd
         );
         assert!(ServiceManagerKind::from_str("invalid").is_err());
+    }
+
+    /// Tests and dev builds must never target the production `mihomo` service.
+    #[test]
+    fn test_test_builds_use_distinct_service_name() {
+        assert_eq!(SERVICE_NAME, "mihomo-test");
+        assert_eq!(SYSTEMD_SERVICE_UNIT, "mihomo-test.service");
     }
 
     #[test]

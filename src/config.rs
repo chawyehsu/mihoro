@@ -39,8 +39,6 @@ pub struct Config {
     /// Service manager override: `auto`, `systemd`, or `launchd`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_manager: Option<String>,
-    /// Service name used by service managers.
-    pub service_name: String,
     /// Generic service file root; if unset on Linux, falls back to `user_systemd_root`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_root: Option<String>,
@@ -68,7 +66,6 @@ impl Default for Config {
             mihomo_binary_path: String::from(default_binary_path),
             mihomo_config_root: String::from("~/.config/mihomo"),
             service_manager: Some(String::from("auto")),
-            service_name: String::from("mihomo"),
             service_root: None,
             user_systemd_root: String::from("~/.config/systemd/user"),
             mihoro_user_agent: String::from("mihoro"),
@@ -212,7 +209,6 @@ pub fn validate_config(config: &Config) -> Result<()> {
         ("mihomo_binary_path", &config.mihomo_binary_path),
         ("mihomo_config_root", &config.mihomo_config_root),
         ("user_systemd_root", &config.user_systemd_root),
-        ("service_name", &config.service_name),
     ];
     // Validate if required fields are defined
     for (field, value) in required_fields.iter() {
@@ -424,7 +420,6 @@ user_systemd_root = "/tmp/test/systemd"
 remote_config_url = "http://example.com/config.yaml"
 mihomo_binary_path = "/tmp/test/mihomo"
 mihomo_config_root = "/tmp/test/mihomo"
-service_name = "mihomo"
 service_root = "/tmp/test/service-root"
 user_systemd_root = "/tmp/test/systemd"
 "#,

@@ -10,24 +10,18 @@ use std::process::{Command, ExitStatus};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-pub fn default_plist_path(service: &str) -> Result<PathBuf> {
+use super::SERVICE_NAME;
+
+pub fn default_plist_path() -> Result<PathBuf> {
     let home = env::var("HOME").with_context(|| "HOME is not set")?;
     Ok(PathBuf::from(home)
         .join("Library")
         .join("LaunchAgents")
-        .join(format!("{}.plist", service_stem(service))))
+        .join(format!("{}.plist", SERVICE_NAME)))
 }
 
-pub fn service_stem(service: &str) -> &str {
-    service.strip_suffix(".service").unwrap_or(service)
-}
-
-pub fn service_label(service: &str) -> String {
-    service_stem(service).to_string()
-}
-
-pub fn build_plist(service: &str, mihomo_binary_path: &str, mihomo_config_root: &str) -> String {
-    let label = service_label(service);
+pub fn build_plist(mihomo_binary_path: &str, mihomo_config_root: &str) -> String {
+    let label = SERVICE_NAME;
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -78,8 +72,8 @@ fn domain_target() -> Result<String> {
     Ok(format!("gui/{}", current_uid()?))
 }
 
-fn service_target(service: &str) -> Result<String> {
-    Ok(format!("{}/{}", domain_target()?, service_label(service)))
+fn service_target() -> Result<String> {
+    Ok(format!("{}/{}", domain_target()?, SERVICE_NAME))
 }
 
 fn run_launchctl(args: &[&str]) -> Result<ExitStatus> {
@@ -103,8 +97,8 @@ fn stderr_contains(output: &std::process::Output, pattern: &str) -> bool {
         .contains(&pattern.to_lowercase())
 }
 
-pub fn is_loaded(service: &str) -> bool {
-    let target = match service_target(service) {
+pub fn is_loaded() -> bool {
+    let target = match service_target() {
         Ok(t) => t,
         Err(_) => return false,
     };
@@ -114,12 +108,12 @@ pub fn is_loaded(service: &str) -> bool {
     }
 }
 
-pub fn enable(service: &str) -> Result<ExitStatus> {
-    if is_loaded(service) {
+pub fn enable() -> Result<ExitStatus> {
+    if is_loaded() {
         return Ok(ExitStatus::from_raw(0));
     }
     let domain = domain_target()?;
-    let plist = default_plist_path(service)?;
+    let plist = default_plist_path()?;
     let plist_str = plist
         .to_str()
         .ok_or_else(|| anyhow!("invalid plist path: {}", plist.display()))?;
@@ -135,37 +129,37 @@ pub fn enable(service: &str) -> Result<ExitStatus> {
 }
 
 #[inline(always)]
-pub fn start(service: &str) -> Result<ExitStatus> {
-    enable(service)
+pub fn start() -> Result<ExitStatus> {
+    enable()
 }
 
 #[inline(always)]
-pub fn stop(service: &str) -> Result<ExitStatus> {
-    disable(service)
+pub fn stop() -> Result<ExitStatus> {
+    disable()
 }
 
-pub fn restart(service: &str) -> Result<ExitStatus> {
-    if !is_loaded(service) {
-        return start(service);
+pub fn restart() -> Result<ExitStatus> {
+    if !is_loaded() {
+        return start();
     }
 
-    let target = service_target(service)?;
+    let target = service_target()?;
     run_launchctl(&["kickstart", "-k", &target])
 }
 
-pub fn status(service: &str) -> Result<ExitStatus> {
-    let target = service_target(service)?;
+pub fn status() -> Result<ExitStatus> {
+    let target = service_target()?;
     run_launchctl(&["print", &target])
 }
 
-pub fn disable(service: &str) -> Result<ExitStatus> {
-    if !is_loaded(service) {
+pub fn disable() -> Result<ExitStatus> {
+    if !is_loaded() {
         return Ok(ExitStatus::from_raw(0));
     }
 
     let domain = domain_target()?;
-    let target = service_target(service)?;
-    let plist = default_plist_path(service)?;
+    let target = service_target()?;
+    let plist = default_plist_path()?;
     let plist_str = plist
         .to_str()
         .ok_or_else(|| anyhow!("invalid plist path: {}", plist.display()))?;
@@ -196,7 +190,7 @@ pub fn disable(service: &str) -> Result<ExitStatus> {
     )
 }
 
-pub fn logs(_: &str) -> Result<ExitStatus> {
+pub fn logs() -> Result<ExitStatus> {
     Command::new("log")
         .arg("stream")
         .arg("--style")
@@ -208,8 +202,8 @@ pub fn logs(_: &str) -> Result<ExitStatus> {
         .with_context(|| "failed to execute `log stream`")
 }
 
-pub fn is_active(service: &str) -> bool {
-    let target = match service_target(service) {
+pub fn is_active() -> bool {
+    let target = match service_target() {
         Ok(t) => t,
         Err(_) => return false,
     };
@@ -224,21 +218,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_service_stem_and_label() {
-        assert_eq!(service_stem("mihomo.service"), "mihomo");
-        assert_eq!(service_stem("mihomo"), "mihomo");
-        assert_eq!(service_label("mihomo.service"), "mihomo");
-    }
-
-    #[test]
     fn test_build_plist_contains_required_keys() {
-        let plist = build_plist(
-            "mihomo.service",
-            "/tmp/test/mihomo",
-            "/tmp/test/mihomo-config",
-        );
+        let plist = build_plist("/tmp/test/mihomo", "/tmp/test/mihomo-config");
         assert!(plist.contains("<key>Label</key>"));
-        assert!(plist.contains("<string>mihomo</string>"));
+        assert!(plist.contains(&format!("<string>{SERVICE_NAME}</string>")));
         assert!(plist.contains("<key>ProgramArguments</key>"));
         assert!(plist.contains("<string>/bin/sh</string>"));
         assert!(plist.contains("<string>-c</string>"));

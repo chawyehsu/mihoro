@@ -380,10 +380,12 @@ pub async fn run(config_path: &str, client: &Client, opts: InitOptions) -> Resul
                 mihoro.ensure_service().await
             })
             .await;
+        let service_start_description =
+            format!("starting and enabling {}", mihoro.service_identifier()?);
         report
             .run(
                 "service start",
-                Some("starting and enabling mihomo.service"),
+                Some(&service_start_description),
                 || async { mihoro.ensure_service_running().await },
             )
             .await;

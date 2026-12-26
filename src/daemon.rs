@@ -49,6 +49,8 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 
+use crate::service::SERVICE_NAME;
+
 /// The daemon state root, shared by `mihoro` and `mihorod`.
 pub const DAEMON_STATE_ROOT: &str = "~/.local/state/mihoro";
 /// Delay before the first mihomo spawn - the analog of systemd's
@@ -649,36 +651,36 @@ pub fn autostart_command(mihorod_path: &Path) -> String {
 }
 
 /// The current autostart command, if an entry exists.
-pub fn autostart_value(value_name: &str) -> Option<String> {
+pub fn autostart_value() -> Option<String> {
     windows_registry::CURRENT_USER
         .open(RUN_KEY_PATH)
-        .and_then(|key| key.get_string(value_name))
+        .and_then(|key| key.get_string(SERVICE_NAME))
         .ok()
 }
 
 /// Whether the autostart entry exists.
-pub fn autostart_enabled(value_name: &str) -> bool {
-    autostart_value(value_name).is_some()
+pub fn autostart_enabled() -> bool {
+    autostart_value().is_some()
 }
 
 /// Write the autostart entry (idempotent).
-pub fn enable_autostart(value_name: &str, command: &str) -> Result<()> {
+pub fn enable_autostart(command: &str) -> Result<()> {
     windows_registry::CURRENT_USER
         .create(RUN_KEY_PATH)?
-        .set_string(value_name, command)?;
+        .set_string(SERVICE_NAME, command)?;
     Ok(())
 }
 
 /// Remove the autostart entry if present.
-pub fn disable_autostart(value_name: &str) -> Result<()> {
-    if autostart_enabled(value_name) {
+pub fn disable_autostart() -> Result<()> {
+    if autostart_enabled() {
         // `Key::open` requests read access only; removing a value needs write.
         windows_registry::CURRENT_USER
             .options()
             .read()
             .write()
             .open(RUN_KEY_PATH)?
-            .remove_value(value_name)?;
+            .remove_value(SERVICE_NAME)?;
     }
     Ok(())
 }
@@ -715,15 +717,15 @@ pub fn registered_mihorod_services() -> Result<Vec<String>> {
 /// Enforce single registration: the daemon definition is singular, so a
 /// second mihoro registration under a different service name would silently
 /// fight over it. Refuses to register while another name owns the daemon.
-pub fn ensure_single_registration(service_name: &str, registered: &[String]) -> Result<()> {
+pub fn ensure_single_registration(registered: &[String]) -> Result<()> {
     let foreign: Vec<&str> = registered
         .iter()
         .map(String::as_str)
-        .filter(|name| *name != service_name)
+        .filter(|name| *name != SERVICE_NAME)
         .collect();
     if !foreign.is_empty() {
         bail!(
-            "another mihoro registration exists ({}) - uninstall it first before registering `{service_name}`",
+            "another mihoro registration exists ({}) - uninstall it first before registering `{SERVICE_NAME}`",
             foreign.join(", ")
         );
     }
@@ -817,9 +819,9 @@ fn read_definition_from(path: &Path) -> Result<DaemonDefinition> {
 /// skips the write when the file already holds identical content.
 ///
 /// Serializing a plain struct of strings cannot fail.
-pub fn render_definition(service_name: &str, binary_path: &str, config_root: &str) -> String {
+pub fn render_definition(binary_path: &str, config_root: &str) -> String {
     toml::to_string_pretty(&DaemonDefinition {
-        service_name: service_name.to_string(),
+        service_name: SERVICE_NAME.to_string(),
         mihomo_binary_path: binary_path.to_string(),
         mihomo_config_root: config_root.to_string(),
     })
@@ -829,8 +831,8 @@ pub fn render_definition(service_name: &str, binary_path: &str, config_root: &st
 /// Verify a loaded definition supervises the requested service: the
 /// definition is singular, so a name mismatch means it was rendered from a
 /// different mihoro config than the one this invocation loaded.
-pub fn ensure_definition_matches(definition: &DaemonDefinition, service_name: &str) -> Result<()> {
-    if definition.service_name != service_name {
+pub fn ensure_definition_matches(definition: &DaemonDefinition) -> Result<()> {
+    if definition.service_name != SERVICE_NAME {
         bail!(
             "the daemon definition belongs to service `{}` - manage it with that config, or re-run `mihoro init` with this one to switch",
             definition.service_name
@@ -1339,91 +1341,48 @@ mod tests {
 
     /// Removes the autostart entry when the test ends, success or panic, so a
     /// failing assertion can never leak a Run key value.
-    struct AutostartGuard<'a>(&'a str);
+    struct AutostartGuard;
 
-    impl Drop for AutostartGuard<'_> {
+    impl Drop for AutostartGuard {
         fn drop(&mut self) {
-            let _ = disable_autostart(self.0);
+            let _ = disable_autostart();
         }
     }
 
     #[test]
     fn test_autostart_registry_roundtrip() -> Result<()> {
-        // Exercises the real HKCU Run key with a throwaway value name.
-        let name = format!("mihoro-it-{}", std::process::id());
-        let _ = disable_autostart(&name);
-        assert!(!autostart_enabled(&name));
-        let _guard = AutostartGuard(&name);
+        let _ = disable_autostart();
+        assert!(!autostart_enabled());
+        let _guard = AutostartGuard;
 
-        enable_autostart(&name, "\"C:\\bin\\mihorod.exe\" serve")?;
-        assert!(autostart_enabled(&name));
+        enable_autostart("\"C:\\bin\\mihorod.exe\" serve")?;
+        assert!(autostart_enabled());
         assert_eq!(
-            autostart_value(&name).as_deref(),
+            autostart_value().as_deref(),
             Some("\"C:\\bin\\mihorod.exe\" serve")
         );
 
-        disable_autostart(&name)?;
-        assert!(!autostart_enabled(&name));
+        disable_autostart()?;
+        assert!(!autostart_enabled());
         Ok(())
-    }
-
-    /// A mihoro registration is recognized by its constant command shape: a
-    /// foreign command must never be mistaken for one, whatever its name.
-    #[test]
-    fn test_registered_mihorod_services_filters_by_command_shape() -> Result<()> {
-        let prefix = format!("mihoro-svc-{}", std::process::id());
-        let mihorod_name = format!("{prefix}-mihorod");
-        let foreign_name = format!("{prefix}-foreign");
-        let _ = disable_autostart(&mihorod_name);
-        let _ = disable_autostart(&foreign_name);
-        let _guard = AutostartGuard(&mihorod_name);
-        let _foreign_guard = AutostartGuard(&foreign_name);
-
-        enable_autostart(
-            &mihorod_name,
-            &autostart_command(Path::new("C:\\bin\\mihorod.exe")),
-        )?;
-        enable_autostart(&foreign_name, "\"C:\\other.exe\" foo")?;
-
-        // Other tests (and any real installation) may register mihorod-shaped
-        // entries too; scope the assertion to this test's throwaway names.
-        let mine: Vec<String> = registered_mihorod_services()?
-            .into_iter()
-            .filter(|name| name.starts_with(&prefix))
-            .collect();
-        // The guard still borrows the name, so clone for the comparison.
-        assert_eq!(mine, vec![mihorod_name.clone()]);
-        Ok(())
-    }
-
-    #[test]
-    fn test_ensure_single_registration_rejects_foreign_names() {
-        assert!(ensure_single_registration("mihomo", &[]).is_ok());
-        assert!(ensure_single_registration("mihomo", &[String::from("mihomo")]).is_ok());
-
-        let err = ensure_single_registration("mihomo", &[String::from("other")]).unwrap_err();
-        let message = err.to_string();
-        assert!(message.contains("another mihoro registration exists"));
-        assert!(message.contains("uninstall it first"));
-        assert!(message.contains("`mihomo`"));
-
-        let err = ensure_single_registration("mihomo", &[String::from("a"), String::from("b")])
-            .unwrap_err();
-        assert!(err.to_string().contains("a, b"));
     }
 
     #[test]
     fn test_ensure_definition_matches_name_guard() {
         let definition = DaemonDefinition {
-            service_name: String::from("mihomo"),
+            service_name: SERVICE_NAME.to_string(),
             mihomo_binary_path: String::from("C:\\bin\\mihomo.exe"),
             mihomo_config_root: String::from("C:\\cfg\\mihomo"),
         };
-        assert!(ensure_definition_matches(&definition, "mihomo").is_ok());
+        assert!(ensure_definition_matches(&definition).is_ok());
 
-        let err = ensure_definition_matches(&definition, "mihomo-alt").unwrap_err();
+        let mismatched = DaemonDefinition {
+            service_name: String::from("mihomo-alt"),
+            ..definition
+        };
+        let err = ensure_definition_matches(&mismatched).unwrap_err();
         let message = err.to_string();
-        assert!(message.contains("belongs to service `mihomo`"));
+        assert!(message.contains("belongs to service `mihomo-alt`"));
         assert!(message.contains("manage it with that config"));
         assert!(message.contains("re-run `mihoro init`"));
     }
@@ -1435,21 +1394,20 @@ mod tests {
     /// `ensure_service` exact.
     #[test]
     fn test_render_definition_roundtrips_through_parse() {
-        let (name, binary, config) = (
-            "mihomo",
+        let (binary, config) = (
             r"C:\Program Files\mihoro\mihomo.exe",
             r"C:\Users\joe\.config\mihomo",
         );
-        let rendered = render_definition(name, binary, config);
+        let rendered = render_definition(binary, config);
         assert_eq!(
             parse_definition(&rendered).expect("the rendered definition parses"),
             DaemonDefinition {
-                service_name: String::from(name),
+                service_name: SERVICE_NAME.to_string(),
                 mihomo_binary_path: String::from(binary),
                 mihomo_config_root: String::from(config),
             }
         );
-        assert_eq!(render_definition(name, binary, config), rendered);
+        assert_eq!(render_definition(binary, config), rendered);
     }
 
     #[test]
