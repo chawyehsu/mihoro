@@ -11,8 +11,20 @@ use crate::config::Config;
 use self::systemd::Systemctl;
 
 /// Platform-neutral name of the managed service.
+///
+/// Development builds and tests use a distinct `mihomo-test` service so they
+/// never touch a production `mihomo` registration.
+#[cfg(any(test, debug_assertions))]
+pub const SERVICE_NAME: &str = "mihomo-test";
+/// Platform-neutral name of the managed service.
+#[cfg(not(any(test, debug_assertions)))]
 pub const SERVICE_NAME: &str = "mihomo";
+
 /// systemd unit identifier of the managed service.
+#[cfg(any(test, debug_assertions))]
+pub const SYSTEMD_SERVICE_UNIT: &str = "mihomo-test.service";
+/// systemd unit identifier of the managed service.
+#[cfg(not(any(test, debug_assertions)))]
 pub const SYSTEMD_SERVICE_UNIT: &str = "mihomo.service";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +210,13 @@ mod tests {
             ServiceManagerKind::Launchd
         );
         assert!(ServiceManagerKind::from_str("invalid").is_err());
+    }
+
+    /// Tests and dev builds must never target the production `mihomo` service.
+    #[test]
+    fn test_test_builds_use_distinct_service_name() {
+        assert_eq!(SERVICE_NAME, "mihomo-test");
+        assert_eq!(SYSTEMD_SERVICE_UNIT, "mihomo-test.service");
     }
 
     #[test]
