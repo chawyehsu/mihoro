@@ -293,7 +293,9 @@ fn select_service_manager(kind: ServiceManagerKind, os: &str) -> Result<Selected
     }
 }
 
-/// Renders the service definition content for the given parameters
+/// Renders the service definition content for the given parameters: the
+/// systemd unit on Linux, the launchd plist on macOS, and the daemon
+/// definition TOML on Windows.
 pub fn render_service_definition(
     service_name: &str,
     binary_path: &str,
@@ -301,6 +303,8 @@ pub fn render_service_definition(
 ) -> String {
     match std::env::consts::OS {
         "macos" => launchd::build_plist(service_name, binary_path, config_root),
+        #[cfg(windows)]
+        "windows" => crate::daemon::render_definition(service_name, binary_path, config_root),
         _ => systemd::render_service_string(binary_path, config_root),
     }
 }
@@ -319,9 +323,13 @@ pub fn resolve_service_path(config: &Config, service_name: &str) -> String {
             ))
             .to_string()
         }
-        // Windows has no service definition file; daemon coordination lives in
-        // `~/.local/state/mihoro` and the autostart entry in the registry.
-        "windows" => String::new(),
+        // The rendered daemon definition in the daemon state directory is the
+        // Windows service definition file; the autostart trigger lives in the
+        // registry, not in a file.
+        #[cfg(windows)]
+        "windows" => crate::daemon::definition_path()
+            .to_string_lossy()
+            .to_string(),
         _ => {
             let root = config
                 .service_root

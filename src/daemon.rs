@@ -810,36 +810,20 @@ fn read_definition_from(path: &Path) -> Result<DaemonDefinition> {
     load_definition(path)
 }
 
-/// Render the daemon definition, skipping the write when an existing file
-/// already parses to an equal definition - mirroring the Unix unit-file
-/// "unchanged → skip" behavior. Returns whether the file was (re)written.
-pub fn write_definition(definition: &DaemonDefinition) -> Result<bool> {
-    write_definition_to(&definition_path(), definition)
-}
-
-fn write_definition_to(path: &Path, definition: &DaemonDefinition) -> Result<bool> {
-    // A missing, unreadable, or unparseable file is (re)rendered; only a
-    // parseable, equal definition counts as unchanged.
-    if let Ok(raw) = fs::read_to_string(path)
-        && let Ok(existing) = parse_definition(&raw)
-        && existing == *definition
-    {
-        return Ok(false);
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, toml::to_string_pretty(definition)?)?;
-    Ok(true)
-}
-
-/// Remove the daemon definition if present (uninstall).
-pub fn remove_definition() -> Result<()> {
-    let path = definition_path();
-    if path.exists() {
-        fs::remove_file(&path)?;
-    }
-    Ok(())
+/// Render the daemon definition TOML from the supervision inputs - the same
+/// three values the Unix backends render into a unit file or plist. This is
+/// the Windows arm of [`crate::service::render_service_definition`]; the
+/// rendered content is written by registration (`ensure_service`), which
+/// skips the write when the file already holds identical content.
+///
+/// Serializing a plain struct of strings cannot fail.
+pub fn render_definition(service_name: &str, binary_path: &str, config_root: &str) -> String {
+    toml::to_string_pretty(&DaemonDefinition {
+        service_name: service_name.to_string(),
+        mihomo_binary_path: binary_path.to_string(),
+        mihomo_config_root: config_root.to_string(),
+    })
+    .expect("DaemonDefinition always serializes to TOML")
 }
 
 /// Verify a loaded definition supervises the requested service: the
@@ -1444,39 +1428,28 @@ mod tests {
         assert!(message.contains("re-run `mihoro init`"));
     }
 
-    /// Definition rendering round-trips through a temporary state directory,
-    /// and an equal definition is a skipped (idempotent) write.
+    /// The rendered definition round-trips through the daemon's startup
+    /// parser: whatever registration renders, `mihorod` must load - including
+    /// Windows path separators inside TOML strings. Rendering is also
+    /// deterministic, which is what makes the unchanged-skip in
+    /// `ensure_service` exact.
     #[test]
-    fn test_definition_roundtrip_and_idempotent_write() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("mihoro-def-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        let path = dir.join("daemon.toml");
-        // The loaded definition must validate, so the binary path needs a
-        // real file.
-        let binary = dir.join("mihomo.exe");
-        fs::write(&binary, b"mihomo binary placeholder")?;
-
-        let definition = DaemonDefinition {
-            service_name: String::from("mihomo"),
-            mihomo_binary_path: binary.to_string_lossy().to_string(),
-            mihomo_config_root: dir.join("config").to_string_lossy().to_string(),
-        };
-
-        assert!(write_definition_to(&path, &definition)?);
-        assert_eq!(read_definition_from(&path)?, definition);
-
-        // An equal definition is a skipped write; changed content renders again.
-        assert!(!write_definition_to(&path, &definition)?);
-        let changed = DaemonDefinition {
-            mihomo_config_root: dir.join("other").to_string_lossy().to_string(),
-            ..definition
-        };
-        assert!(write_definition_to(&path, &changed)?);
-        assert_eq!(read_definition_from(&path)?, changed);
-
-        let _ = fs::remove_dir_all(&dir);
-        Ok(())
+    fn test_render_definition_roundtrips_through_parse() {
+        let (name, binary, config) = (
+            "mihomo",
+            r"C:\Program Files\mihoro\mihomo.exe",
+            r"C:\Users\joe\.config\mihomo",
+        );
+        let rendered = render_definition(name, binary, config);
+        assert_eq!(
+            parse_definition(&rendered).expect("the rendered definition parses"),
+            DaemonDefinition {
+                service_name: String::from(name),
+                mihomo_binary_path: String::from(binary),
+                mihomo_config_root: String::from(config),
+            }
+        );
+        assert_eq!(render_definition(name, binary, config), rendered);
     }
 
     #[test]
