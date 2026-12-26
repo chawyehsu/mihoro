@@ -717,13 +717,13 @@ mod tests {
             assert!(
                 mihoro
                     .mihomo_target_service_path
-                    .ends_with("/Library/LaunchAgents/mihomo.plist")
+                    .ends_with(&format!("/Library/LaunchAgents/{SERVICE_NAME}.plist"))
             );
         } else {
             let expected_service_path = if cfg!(windows) {
-                "/tmp/test/systemd/mihomo"
+                format!("/tmp/test/systemd/{SERVICE_NAME}")
             } else {
-                "/tmp/test/systemd/mihomo.service"
+                format!("/tmp/test/systemd/{SYSTEMD_SERVICE_UNIT}")
             };
             assert_eq!(mihoro.mihomo_target_service_path, expected_service_path);
         }
@@ -957,7 +957,7 @@ mod tests {
 
         let content = launchd::build_plist(mihomo_binary_path, mihomo_config_root);
         assert!(content.contains("<key>Label</key>"));
-        assert!(content.contains("<string>mihomo</string>"));
+        assert!(content.contains(&format!("<string>{SERVICE_NAME}</string>")));
         assert!(content.contains("<key>ProgramArguments</key>"));
         assert!(content.contains("<string>/bin/sh</string>"));
         assert!(content.contains("<string>-c</string>"));
