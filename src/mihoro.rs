@@ -40,7 +40,6 @@ pub struct Mihoro {
     pub mihomo_target_binary_path: String,
     pub mihomo_target_config_root: String,
     pub mihomo_target_config_path: String,
-    pub mihomo_service_name: String,
     pub mihomo_target_service_path: String,
 }
 
@@ -72,15 +71,13 @@ impl Mihoro {
 
     /// Build a `Mihoro` from an already-validated `Config`.
     pub fn from_config(config: Config) -> Mihoro {
-        let service_name = normalize_service_name(&config.service_name);
         Mihoro {
             prefix: String::from("mihoro:"),
             mihomo_target_binary_path: tilde(&config.mihomo_binary_path).to_string(),
             mihomo_target_config_root: tilde(&config.mihomo_config_root).to_string(),
             mihomo_target_config_path: tilde(&format!("{}/config.yaml", config.mihomo_config_root))
                 .to_string(),
-            mihomo_service_name: service_name.clone(),
-            mihomo_target_service_path: resolve_service_path(&config, &service_name),
+            mihomo_target_service_path: resolve_service_path(&config),
             config,
         }
     }
@@ -89,6 +86,11 @@ impl Mihoro {
         let kind_str = self.config.service_manager.as_deref().unwrap_or("auto");
         let kind = ServiceManagerKind::from_str(kind_str)?;
         ServiceManager::new(kind)
+    }
+
+    /// Platform-native identifier for the managed service.
+    pub fn service_identifier(&self) -> Result<&'static str> {
+        Ok(self.service_manager()?.service_identifier())
     }
 
     /// Stage 1 of the binary install: resolve the URL and download to a temp file.
@@ -141,7 +143,7 @@ impl Mihoro {
                 "{} Stopping service before overwriting binary...",
                 DETAIL_PREFIX.cyan()
             );
-            self.service_manager()?.stop(&self.mihomo_service_name)?;
+            self.service_manager()?.stop()?;
         }
 
         copy_mihomo(
@@ -263,7 +265,6 @@ impl Mihoro {
     /// Write the systemd unit file.  Skips if the file already exists with identical content.
     pub async fn ensure_service(&self) -> Result<StageStatus> {
         let service_content = render_service_definition(
-            &self.mihomo_service_name,
             &self.mihomo_target_binary_path,
             &self.mihomo_target_config_root,
         );
@@ -290,8 +291,8 @@ impl Mihoro {
     /// not enabled (e.g. started manually after a previous failed init).
     pub async fn ensure_service_running(&self) -> Result<StageStatus> {
         let service_manager = self.service_manager()?;
-        let is_active = service_manager.is_active(&self.mihomo_service_name);
-        let is_enabled = service_manager.is_enabled(&self.mihomo_service_name);
+        let is_active = service_manager.is_active();
+        let is_enabled = service_manager.is_enabled();
 
         if is_active && is_enabled {
             return Ok(StageStatus::Skipped(
@@ -300,10 +301,10 @@ impl Mihoro {
         }
 
         if !is_enabled {
-            service_manager.enable(&self.mihomo_service_name)?;
+            service_manager.enable()?;
         }
         if !is_active {
-            service_manager.start(&self.mihomo_service_name)?;
+            service_manager.start()?;
         }
         Ok(StageStatus::Installed)
     }
@@ -383,12 +384,13 @@ impl Mihoro {
         .await?;
 
         // Stop mihomo.service before overwriting binary to avoid "Text file busy" error
+        let service_manager = self.service_manager()?;
         println!(
             "{} Stopping {} before overwriting...",
             DETAIL_PREFIX.yellow(),
-            self.mihomo_service_name
+            service_manager.service_identifier()
         );
-        self.service_manager()?.stop(&self.mihomo_service_name)?;
+        service_manager.stop()?;
 
         // Extract and overwrite the binary
         copy_mihomo(
@@ -485,12 +487,13 @@ impl Mihoro {
     }
 
     pub async fn restart_service(&self) -> Result<StageStatus> {
+        let service_manager = self.service_manager()?;
         println!(
             "{} Restarting {}...",
             DETAIL_PREFIX.cyan(),
-            self.mihomo_service_name
+            service_manager.service_identifier()
         );
-        self.service_manager()?.restart(&self.mihomo_service_name)?;
+        service_manager.restart()?;
         Ok(StageStatus::Installed)
     }
 
@@ -506,22 +509,21 @@ impl Mihoro {
         )?;
 
         // Restart service
-        self.service_manager()?
-            .restart(&self.mihomo_service_name)
-            .map(|_| {
-                println!(
-                    "{} Restarted {}",
-                    self.prefix.green().bold(),
-                    self.mihomo_service_name
-                );
-            })?;
+        let service_manager = self.service_manager()?;
+        service_manager.restart().map(|_| {
+            println!(
+                "{} Restarted {}",
+                self.prefix.green().bold(),
+                service_manager.service_identifier()
+            );
+        })?;
         Ok(())
     }
 
     pub fn uninstall(&self) -> Result<()> {
         let service_manager = self.service_manager()?;
-        service_manager.stop(&self.mihomo_service_name)?;
-        service_manager.disable(&self.mihomo_service_name)?;
+        service_manager.stop()?;
+        service_manager.disable()?;
 
         delete_file(&self.mihomo_target_service_path, self.prefix.cyan())?;
         delete_file(&self.mihomo_target_config_path, self.prefix.cyan())?;
@@ -680,20 +682,6 @@ fn normalize_mihomo_version_token(token: &str) -> Option<String> {
     }
 }
 
-fn normalize_service_name(service_name: &str) -> String {
-    // Windows daemon registrations (Run key value names) carry no suffix.
-    if cfg!(windows) {
-        service_name
-            .strip_suffix(".service")
-            .unwrap_or(service_name)
-            .to_string()
-    } else if service_name.ends_with(".service") {
-        service_name.to_string()
-    } else {
-        format!("{service_name}.service")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -739,12 +727,6 @@ mod tests {
             };
             assert_eq!(mihoro.mihomo_target_service_path, expected_service_path);
         }
-        let expected_service_name = if cfg!(windows) {
-            "mihomo"
-        } else {
-            "mihomo.service"
-        };
-        assert_eq!(mihoro.mihomo_service_name, expected_service_name);
 
         Ok(())
     }
@@ -973,8 +955,7 @@ mod tests {
         let mihomo_binary_path = "/tmp/test/mihomo";
         let mihomo_config_root = "/tmp/test/mihomo-config";
 
-        let content =
-            launchd::build_plist("mihomo.service", mihomo_binary_path, mihomo_config_root);
+        let content = launchd::build_plist(mihomo_binary_path, mihomo_config_root);
         assert!(content.contains("<key>Label</key>"));
         assert!(content.contains("<string>mihomo</string>"));
         assert!(content.contains("<key>ProgramArguments</key>"));
@@ -987,16 +968,5 @@ mod tests {
         assert!(content.contains("<key>RunAtLoad</key>"));
         assert!(content.contains("<key>KeepAlive</key>"));
         Ok(())
-    }
-
-    #[test]
-    fn test_normalize_service_name() {
-        let expected = if cfg!(windows) {
-            "mihomo"
-        } else {
-            "mihomo.service"
-        };
-        assert_eq!(normalize_service_name("mihomo"), expected);
-        assert_eq!(normalize_service_name("mihomo.service"), expected);
     }
 }

@@ -10,6 +10,11 @@ use crate::config::Config;
 
 use self::systemd::Systemctl;
 
+/// Platform-neutral name of the managed service.
+pub const SERVICE_NAME: &str = "mihomo";
+/// systemd unit identifier of the managed service.
+pub const SYSTEMD_SERVICE_UNIT: &str = "mihomo.service";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceManagerKind {
     Auto,
@@ -44,59 +49,67 @@ impl ServiceManager {
         Ok(Self { selected })
     }
 
-    pub fn enable(&self, service: &str) -> Result<ExitStatus> {
+    /// Platform-native identifier for the managed service.
+    pub fn service_identifier(&self) -> &'static str {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().enable(service).execute(),
-            SelectedServiceManager::Launchd => launchd::enable(service),
+            SelectedServiceManager::Systemd => SYSTEMD_SERVICE_UNIT,
+            SelectedServiceManager::Launchd => SERVICE_NAME,
         }
     }
 
-    pub fn start(&self, service: &str) -> Result<ExitStatus> {
+    pub fn enable(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().start(service).execute(),
-            SelectedServiceManager::Launchd => launchd::start(service),
+            SelectedServiceManager::Systemd => Systemctl::new().enable().execute(),
+            SelectedServiceManager::Launchd => launchd::enable(),
         }
     }
 
-    pub fn stop(&self, service: &str) -> Result<ExitStatus> {
+    pub fn start(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().stop(service).execute(),
-            SelectedServiceManager::Launchd => launchd::stop(service),
+            SelectedServiceManager::Systemd => Systemctl::new().start().execute(),
+            SelectedServiceManager::Launchd => launchd::start(),
         }
     }
 
-    pub fn restart(&self, service: &str) -> Result<ExitStatus> {
+    pub fn stop(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().restart(service).execute(),
-            SelectedServiceManager::Launchd => launchd::restart(service),
+            SelectedServiceManager::Systemd => Systemctl::new().stop().execute(),
+            SelectedServiceManager::Launchd => launchd::stop(),
         }
     }
 
-    pub fn status(&self, service: &str) -> Result<ExitStatus> {
+    pub fn restart(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().status(service).execute(),
-            SelectedServiceManager::Launchd => launchd::status(service),
+            SelectedServiceManager::Systemd => Systemctl::new().restart().execute(),
+            SelectedServiceManager::Launchd => launchd::restart(),
         }
     }
 
-    pub fn disable(&self, service: &str) -> Result<ExitStatus> {
+    pub fn status(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().disable(service).execute(),
-            SelectedServiceManager::Launchd => launchd::disable(service),
+            SelectedServiceManager::Systemd => Systemctl::new().status().execute(),
+            SelectedServiceManager::Launchd => launchd::status(),
         }
     }
 
-    pub fn is_active(&self, service: &str) -> bool {
+    pub fn disable(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().is_active(service),
-            SelectedServiceManager::Launchd => launchd::is_active(service),
+            SelectedServiceManager::Systemd => Systemctl::new().disable().execute(),
+            SelectedServiceManager::Launchd => launchd::disable(),
         }
     }
 
-    pub fn is_enabled(&self, service: &str) -> bool {
+    pub fn is_active(&self) -> bool {
         match self.selected {
-            SelectedServiceManager::Systemd => Systemctl::new().is_enabled(service),
-            SelectedServiceManager::Launchd => launchd::is_loaded(service),
+            SelectedServiceManager::Systemd => Systemctl::new().is_active(),
+            SelectedServiceManager::Launchd => launchd::is_active(),
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        match self.selected {
+            SelectedServiceManager::Systemd => Systemctl::new().is_enabled(),
+            SelectedServiceManager::Launchd => launchd::is_loaded(),
         }
     }
 
@@ -114,10 +127,10 @@ impl ServiceManager {
         }
     }
 
-    pub fn logs(&self, service: &str) -> Result<ExitStatus> {
+    pub fn logs(&self) -> Result<ExitStatus> {
         match self.selected {
-            SelectedServiceManager::Systemd => systemd::journalctl_logs(service),
-            SelectedServiceManager::Launchd => launchd::logs(service),
+            SelectedServiceManager::Systemd => systemd::journalctl_logs(),
+            SelectedServiceManager::Launchd => launchd::logs(),
         }
     }
 }
@@ -135,37 +148,33 @@ fn select_service_manager(kind: ServiceManagerKind, os: &str) -> Result<Selected
 }
 
 /// Renders the service definition content for the given parameters
-pub fn render_service_definition(
-    service_name: &str,
-    binary_path: &str,
-    config_root: &str,
-) -> String {
+pub fn render_service_definition(binary_path: &str, config_root: &str) -> String {
     match std::env::consts::OS {
-        "macos" => launchd::build_plist(service_name, binary_path, config_root),
+        "macos" => launchd::build_plist(binary_path, config_root),
         _ => systemd::render_service_string(binary_path, config_root),
     }
 }
 
-pub fn resolve_service_path(config: &Config, service_name: &str) -> String {
+pub fn resolve_service_path(config: &Config) -> String {
     match std::env::consts::OS {
         "macos" => {
             let root = config
                 .service_root
                 .clone()
                 .unwrap_or_else(|| String::from("~/Library/LaunchAgents"));
-            tilde(&format!(
-                "{}/{}.plist",
-                root,
-                launchd::service_stem(service_name)
-            ))
-            .to_string()
+            tilde(&format!("{}/{}.plist", root, SERVICE_NAME)).to_string()
         }
         _ => {
             let root = config
                 .service_root
                 .clone()
                 .unwrap_or_else(|| config.user_systemd_root.clone());
-            tilde(&format!("{}/{}", root, service_name)).to_string()
+            let service_file = if cfg!(windows) {
+                SERVICE_NAME
+            } else {
+                SYSTEMD_SERVICE_UNIT
+            };
+            tilde(&format!("{}/{}", root, service_file)).to_string()
         }
     }
 }
