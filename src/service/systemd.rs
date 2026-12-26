@@ -174,8 +174,9 @@ mod tests {
         let mut systemctl = Systemctl::new();
         systemctl.start();
         let (program, args) = systemctl.command_parts();
+        let unit = SYSTEMD_SERVICE_UNIT;
         assert_eq!(program, "systemctl");
-        assert_eq!(args, &["--user", "start", "mihomo.service"]);
+        assert_eq!(args, &["--user", "start", unit]);
     }
 
     #[test]
@@ -183,8 +184,9 @@ mod tests {
         let mut systemctl = Systemctl::new();
         systemctl.status();
         let (program, args) = systemctl.command_parts();
+        let unit = SYSTEMD_SERVICE_UNIT;
         assert_eq!(program, "systemctl");
-        assert_eq!(args, &["--user", "status", "mihomo.service"]);
+        assert_eq!(args, &["--user", "status", unit]);
     }
 
     #[test]
@@ -192,8 +194,9 @@ mod tests {
         let mut systemctl = Systemctl::new();
         systemctl.restart();
         let (program, args) = systemctl.command_parts();
+        let unit = SYSTEMD_SERVICE_UNIT;
         assert_eq!(program, "systemctl");
-        assert_eq!(args, &["--user", "restart", "mihomo.service"]);
+        assert_eq!(args, &["--user", "restart", unit]);
     }
 
     #[test]
@@ -201,16 +204,17 @@ mod tests {
         let mut systemctl = Systemctl::new();
         systemctl.stop().disable().daemon_reload().reset_failed();
         let (program, args) = systemctl.command_parts();
+        let unit = SYSTEMD_SERVICE_UNIT;
         assert_eq!(program, "systemctl");
         assert_eq!(
             args,
             &[
                 "--user",
                 "stop",
-                "mihomo.service",
+                unit,
                 "--user",
                 "disable",
-                "mihomo.service",
+                unit,
                 "--user",
                 "daemon-reload",
                 "--user",

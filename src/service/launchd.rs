@@ -221,7 +221,7 @@ mod tests {
     fn test_build_plist_contains_required_keys() {
         let plist = build_plist("/tmp/test/mihomo", "/tmp/test/mihomo-config");
         assert!(plist.contains("<key>Label</key>"));
-        assert!(plist.contains("<string>mihomo</string>"));
+        assert!(plist.contains(&format!("<string>{SERVICE_NAME}</string>")));
         assert!(plist.contains("<key>ProgramArguments</key>"));
         assert!(plist.contains("<string>/bin/sh</string>"));
         assert!(plist.contains("<string>-c</string>"));

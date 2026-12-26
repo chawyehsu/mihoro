@@ -9,9 +9,9 @@ use crate::service::{
     ServiceManager, ServiceManagerKind, render_service_definition, resolve_service_path,
 };
 use crate::ui::{install_ui, resolve_external_ui_path};
+use crate::utils::create_parent_dir;
 use crate::utils::{
-    DETAIL_PREFIX, copy_mihomo, create_parent_dir, delete_file, download_file,
-    try_decode_base64_file_inplace,
+    DETAIL_PREFIX, copy_mihomo, delete_file, download_file, try_decode_base64_file_inplace,
 };
 
 use anyhow::Error;
@@ -262,26 +262,112 @@ impl Mihoro {
         Ok(StageStatus::Installed)
     }
 
-    /// Write the systemd unit file.  Skips if the file already exists with identical content.
+    /// Write the service definition file: the systemd unit, the launchd
+    /// plist, or the Windows daemon definition.  Skips if the file already
+    /// exists with identical rendered content.
+    ///
+    /// On Windows the "service definition" comes with the constant Run-key
+    /// autostart entry that triggers `mihorod serve` (see the daemon module
+    /// docs).
     pub async fn ensure_service(&self) -> Result<StageStatus> {
-        let service_content = render_service_definition(
-            &self.mihomo_target_binary_path,
-            &self.mihomo_target_config_root,
+        // Validate the configured service manager selection before registering
+        // anything: an explicit manager that cannot work on this platform must
+        // fail here rather than half-register a service definition (or a
+        // daemon autostart entry) that later operations dispatch away from.
+        self.service_manager()?;
+
+        // Windows registration preconditions: the daemon binary must sit next
+        // to mihoro, and the singular daemon definition must be unclaimed.
+        #[cfg(windows)]
+        let mihorod = crate::daemon::mihorod_path()?;
+        #[cfg(windows)]
+        {
+            if !mihorod.exists() {
+                bail!(
+                    "mihorod daemon not found at {} - reinstall mihoro so `mihorod.exe` sits next to `mihoro.exe`",
+                    mihorod.display()
+                );
+            }
+            // Single registration: the daemon definition is singular, so a
+            // second mihoro registration under a different name would
+            // silently fight over it.
+            let registered = crate::daemon::registered_mihorod_services()?;
+            crate::daemon::ensure_single_registration(&registered)?;
+        }
+
+        // On Windows the daemon resolves paths itself at logon, from a working
+        // directory that differs from the init shell's, so supervision paths
+        // are persisted absolute; on Unix the tilde-expanded forms are
+        // rendered as configured.
+        #[cfg(windows)]
+        let (binary_path, config_root) = (
+            resolve_supervision_path(&self.mihomo_target_binary_path)?,
+            resolve_supervision_path(&self.mihomo_target_config_root)?,
+        );
+        #[cfg(unix)]
+        let (binary_path, config_root) = (
+            self.mihomo_target_binary_path.as_str(),
+            self.mihomo_target_config_root.as_str(),
         );
 
-        if let Ok(existing) = fs::read_to_string(&self.mihomo_target_service_path)
-            && existing == service_content
-        {
-            return Ok(StageStatus::Skipped("service file unchanged".to_string()));
+        let service_content = render_service_definition(&binary_path, &config_root);
+
+        // A missing, unreadable, or differently rendered file is (re)written;
+        // only identical rendered content counts as unchanged.
+        let definition_unchanged = fs::read_to_string(&self.mihomo_target_service_path)
+            .is_ok_and(|existing| existing == service_content);
+        if !definition_unchanged {
+            create_parent_dir(Path::new(&self.mihomo_target_service_path))?;
+            fs::write(&self.mihomo_target_service_path, &service_content)?;
         }
-        create_parent_dir(Path::new(&self.mihomo_target_service_path))?;
-        fs::write(&self.mihomo_target_service_path, &service_content)?;
-        self.service_manager()?.daemon_reload()?;
-        println!(
-            "{} Created service at {}",
-            DETAIL_PREFIX.cyan(),
-            self.mihomo_target_service_path.underline().yellow()
-        );
+
+        #[cfg(unix)]
+        {
+            if definition_unchanged {
+                return Ok(StageStatus::Skipped("service file unchanged".to_string()));
+            }
+            self.service_manager()?.daemon_reload()?;
+            println!(
+                "{} Created service at {}",
+                DETAIL_PREFIX.cyan(),
+                self.mihomo_target_service_path.underline().yellow()
+            );
+        }
+
+        // The Run-key trigger is a constant (`mihorod serve`); it is ensured
+        // even when the definition is unchanged, e.g. when the user removed
+        // the entry.
+        #[cfg(windows)]
+        {
+            let command = crate::daemon::autostart_command(&mihorod);
+            let entry_changed = if crate::daemon::autostart_value().as_deref() != Some(&command) {
+                crate::daemon::enable_autostart(&command)?;
+                true
+            } else {
+                false
+            };
+
+            if definition_unchanged && !entry_changed {
+                return Ok(StageStatus::Skipped(
+                    "daemon registration unchanged".to_string(),
+                ));
+            }
+            if !definition_unchanged {
+                println!(
+                    "{} Rendered daemon definition at {}",
+                    DETAIL_PREFIX.cyan(),
+                    self.mihomo_target_service_path.underline().yellow()
+                );
+            }
+            if entry_changed {
+                println!(
+                    "{} Registered autostart entry for {}",
+                    DETAIL_PREFIX.cyan(),
+                    mihorod.display().to_string().underline().yellow()
+                );
+            }
+        }
+
         Ok(StageStatus::Installed)
     }
 
@@ -521,10 +607,22 @@ impl Mihoro {
     }
 
     pub fn uninstall(&self) -> Result<()> {
+        // Ownership before anything destructive: the definition - and the
+        // daemon behind it - are singular while Run-key entries are per name.
+        // Uninstalling a config that does not own the definition must neither
+        // delete it nor stop its daemon.
+        #[cfg(windows)]
+        if let Some(definition) = crate::daemon::try_read_definition() {
+            crate::daemon::ensure_definition_matches(&definition)?;
+        }
+
         let service_manager = self.service_manager()?;
         service_manager.stop()?;
         service_manager.disable()?;
 
+        // Remove the service definition: the unit file on Unix, the rendered
+        // daemon definition on Windows (the Run-key entry was removed by
+        // `disable` above).
         delete_file(&self.mihomo_target_service_path, self.prefix.cyan())?;
         delete_file(&self.mihomo_target_config_path, self.prefix.cyan())?;
 
@@ -544,10 +642,19 @@ impl Mihoro {
             self.prefix.yellow()
         );
 
-        let remove_cmd = format!(
-            "rm -R {} {}",
-            self.mihomo_target_binary_path, self.mihomo_target_config_root
-        );
+        let remove_cmd = if cfg!(windows) {
+            // `Remove-Item` binds multiple paths via a comma-separated array;
+            // quote the paths so spaces do not split them.
+            format!(
+                "Remove-Item -Recurse -LiteralPath '{}', '{}'",
+                self.mihomo_target_binary_path, self.mihomo_target_config_root
+            )
+        } else {
+            format!(
+                "rm -R '{}' '{}'",
+                self.mihomo_target_binary_path, self.mihomo_target_config_root
+            )
+        };
         println!("{} `{}`", "->".dimmed(), remove_cmd.underline().bold());
         Ok(())
     }
@@ -682,6 +789,26 @@ fn normalize_mihomo_version_token(token: &str) -> Option<String> {
     }
 }
 
+/// Resolve a configured supervision path to an absolute one for the daemon
+/// definition.
+///
+/// The daemon's working directory at logon differs from the shell's, so a
+/// relative path would resolve against a different directory than at init
+/// time. Tilde forms are expanded (already absolute); remaining relative
+/// forms - including drive-relative ones like `C:bin` - are anchored at the
+/// current directory of the init invocation, the same interpretation the
+/// CLI applies to `-m`.
+#[cfg(windows)]
+fn resolve_supervision_path(path: &str) -> Result<String> {
+    let expanded = tilde(path).to_string();
+    let absolute = std::path::absolute(&expanded)?;
+    Ok(absolute
+        .components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -689,6 +816,35 @@ mod tests {
     use tempfile::tempdir;
 
     use crate::service::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn test_resolve_supervision_path_yields_absolute_paths() {
+        // Already-absolute paths pass through unchanged.
+        let absolute = if cfg!(windows) {
+            r"C:\bin\mihomo.exe"
+        } else {
+            "/bin/mihomo"
+        };
+        assert_eq!(resolve_supervision_path(absolute).unwrap(), absolute);
+
+        // Tilde forms resolve to the home directory.
+        let resolved = resolve_supervision_path("~/.local/bin/mihomo").unwrap();
+        assert!(Path::new(&resolved).is_absolute());
+        assert!(!resolved.starts_with('~'));
+
+        // Relative forms are anchored at the current directory.
+        let resolved = resolve_supervision_path("./bin/mihomo.exe").unwrap();
+        assert!(Path::new(&resolved).is_absolute());
+
+        // Drive-relative forms resolve against the drive's current directory.
+        #[cfg(windows)]
+        {
+            let resolved = resolve_supervision_path("C:bin\\mihomo.exe").unwrap();
+            assert!(Path::new(&resolved).is_absolute());
+            assert!(resolved.starts_with("C:"));
+        }
+    }
 
     /// Test that Mihoro::new correctly parses config and derives paths
     #[test]
@@ -717,15 +873,23 @@ mod tests {
             assert!(
                 mihoro
                     .mihomo_target_service_path
-                    .ends_with("/Library/LaunchAgents/mihomo.plist")
+                    .ends_with(&format!("/Library/LaunchAgents/{}.plist", SERVICE_NAME))
             );
         } else {
-            let expected_service_path = if cfg!(windows) {
-                "/tmp/test/systemd/mihomo"
-            } else {
-                "/tmp/test/systemd/mihomo.service"
-            };
-            assert_eq!(mihoro.mihomo_target_service_path, expected_service_path);
+            // On Windows the service definition is the rendered daemon
+            // definition in the daemon state directory.
+            #[cfg(windows)]
+            assert_eq!(
+                mihoro.mihomo_target_service_path,
+                crate::daemon::definition_path()
+                    .to_string_lossy()
+                    .to_string()
+            );
+            #[cfg(unix)]
+            assert_eq!(
+                mihoro.mihomo_target_service_path,
+                format!("/tmp/test/systemd/{SYSTEMD_SERVICE_UNIT}")
+            );
         }
 
         Ok(())
@@ -957,7 +1121,7 @@ mod tests {
 
         let content = launchd::build_plist(mihomo_binary_path, mihomo_config_root);
         assert!(content.contains("<key>Label</key>"));
-        assert!(content.contains("<string>mihomo</string>"));
+        assert!(content.contains(&format!("<string>{SERVICE_NAME}</string>")));
         assert!(content.contains("<key>ProgramArguments</key>"));
         assert!(content.contains("<string>/bin/sh</string>"));
         assert!(content.contains("<string>-c</string>"));
