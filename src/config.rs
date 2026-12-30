@@ -7,6 +7,11 @@ use anyhow::{Result, bail};
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
 
+/// Default location of the mihoro config file - the CLI `-m` default. The
+/// Windows daemon no longer reads the mihoro config at runtime; it supervises
+/// from the rendered daemon definition in its state directory.
+pub const DEFAULT_CONFIG_PATH: &str = "~/.config/mihoro.toml";
+
 /// Mihomo release channel for automatic binary fetching.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 pub enum MihomoChannel {
@@ -48,13 +53,17 @@ pub struct Config {
 // Serde defaults for Config
 impl Default for Config {
     fn default() -> Self {
+        #[cfg(windows)]
+        let default_binary_path = "~/.local/bin/mihomo.exe";
+        #[cfg(not(windows))]
+        let default_binary_path = "~/.local/bin/mihomo";
         Config {
             ui: default_ui(),
             remote_mihomo_binary_url: None,
             mihomo_channel: MihomoChannel::default(),
             mihomo_arch: None,
             remote_config_url: String::from(""),
-            mihomo_binary_path: String::from("~/.local/bin/mihomo"),
+            mihomo_binary_path: String::from(default_binary_path),
             mihomo_config_root: String::from("~/.config/mihomo"),
             service_manager: Some(String::from("auto")),
             service_root: None,

@@ -146,6 +146,22 @@ function Set-MacOSSDKPath {
     Update-PixiManifest { param($content) $content.Replace('__MACOS_SDK_ROOT__', $SdkRoot) }
 }
 
+function Set-WindowsDaemonBin {
+    # The mihorod daemon binary is only meaningful on Windows: enable the
+    # `daemon_bin` cargo feature for Windows package builds. Mutates pixi.toml
+    # the same way Set-CargoProfile does; the manifest is restored by the
+    # caller. Must run *before* Set-CargoProfile: the pattern this anchors on
+    # is rewritten by the nightly profile override.
+    if ($Platform -ne 'windows') {
+        return
+    }
+
+    Update-PixiManifest {
+        param($content)
+        $content -replace '"--profile", "release"', '"--profile", "release", "--features", "daemon_bin"'
+    }
+}
+
 function Install-NativeMacOSSDK {
     # Native builds use the SDK bundled with the host Xcode toolchain.
     if (-not $IsMacOS) {
@@ -285,12 +301,21 @@ function New-WindowsArchive {
     Expand-CondaPackage -PackageFile $PackageFile -Destination $staging
 
     $binDir = Join-Path $staging 'bin'
-    $archive = Join-Path $OutputDir $artifactName
-    Compress-Archive -Force -DestinationPath $archive -Path @(
+    $mihorodBin = Join-Path $binDir 'mihorod.exe'
+    $archivePaths = @(
         (Join-Path $binDir 'mihoro.exe'),
         (Join-Path $PSScriptRoot 'LICENSE'),
         (Join-Path $PSScriptRoot 'README.md')
     )
+    # Windows archives always ship the daemon; a missing mihorod.exe means the
+    # daemon_bin feature did not make it into the package. Fail loudly instead
+    # of silently packaging an archive whose `init` cannot register the daemon.
+    if (-not (Test-Path -LiteralPath $mihorodBin)) {
+        throw "mihorod.exe not found in the staged package; the daemon_bin feature did not build"
+    }
+    $archivePaths += $mihorodBin
+    $archive = Join-Path $OutputDir $artifactName
+    Compress-Archive -Force -DestinationPath $archive -Path $archivePaths
 
     Remove-Item -Path $staging -Recurse -Force
     return $artifactName
@@ -340,6 +365,9 @@ New-Item -ItemType Directory -Path $PackageDir -Force | Out-Null
 # restore the original manifest, even on failure, so local runs leave no diff.
 $manifest = Get-Content -Path 'pixi.toml' -Raw
 try {
+    # Order matters: Set-WindowsDaemonBin anchors on `"--profile", "release"`,
+    # which Set-CargoProfile rewrites to `"--profile", "ci"` for nightly builds.
+    Set-WindowsDaemonBin
     Set-CargoProfile
 
     switch ($Platform) {

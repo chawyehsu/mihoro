@@ -38,7 +38,7 @@ src/                       # see module comments below
 ├── mihoro.rs              # Core Mihoro struct: init/update/apply/uninstall
 ├── config.rs              # Config (TOML) + MihomoConfig, serde defaults everywhere
 ├── cmd.rs                 # Clap derive enums
-├── service/               # ServiceManager dispatcher → systemd.rs / launchd.rs
+├── service/               # ServiceManager dispatcher → systemd.rs / launchd.rs / daemon.rs
 ├── ui.rs                  # Dashboard source selection + asset install
 ├── resolve_mihomo_bin.rs  # Resolve/download mihomo release artifacts
 ├── utils.rs               # Download with retry, gzip extraction, base64
